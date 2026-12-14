@@ -43,6 +43,62 @@ uv run python scripts/rodar_agente.py --modelo claude-haiku-5-5   # gera saida/p
 uv run pytest
 ```
 
+## Chat: pedir o comprovante e receber na hora
+Em vez de pedidos espalhados por e-mail e Slack, a pessoa pede no chat e o Ledger decide na hora: envia, pergunta o que falta ou encaminha ao financeiro. O chat chama **a mesma decisão do modo em lote, com a mesma trava final**. Ele não tem regra de política própria.
+
+```bash
+uv sync --extra demo                       # ou: .venv/Scripts/python -m pip install -e ".[demo]"
+uv run streamlit run scripts/chat.py       # abre em http://localhost:8501, sobre a base em data/processado
+```
+Com Docker (a imagem não foi testada nesta máquina, ver o aviso abaixo):
+```bash
+docker run --rm -p 8501:8501 -v "$PWD/data:/app/data" -v "$PWD/saida:/app/saida" agente-comprovantes chat
+```
+
+- **Quem é você:** escolha a pessoa na barra lateral. Isso simula o login (SSO) de produção. A identidade vem do login e a área vem sempre do cadastro, nunca do texto nem de assinatura de e-mail (ver `docs/arquitetura.md`).
+- **Motor:** a barra lateral oferece três motores:
+  - *Regras* não usa IA e funciona sem chave e sem internet. É o padrão sem `ANTHROPIC_API_KEY`.
+  - *Local (Ollama)* usa o adaptador existente. Se o Ollama não estiver no ar, aparece um aviso.
+  - *Claude* só fica habilitado se houver chave no servidor.
+- **Como decidi:** é a visão do financeiro, ligada por um interruptor na barra lateral (desligado por padrão). Embaixo de cada resposta mostra:
+  - as ferramentas chamadas, em ordem, com argumentos e resultado;
+  - se a trava final agiu;
+  - o motor, o tempo e o custo.
+
+  Quem pede não vê essa seção, porque ela mostra o que a busca encontrou, inclusive pagamentos de outras áreas. O interruptor só existe se o servidor for iniciado com `LEDGER_VISAO_FINANCEIRO=1`. Sem a variável, não há interruptor nem "Como decidi", e quem usa o chat não consegue ligá-los.
+
+  Em produção, essa visão viria do perfil no login (SSO), só para o time financeiro; a variável é a versão da demo. Para abrir o chat com a visão ligada na demonstração:
+  ```powershell
+  $env:LEDGER_VISAO_FINANCEIRO="1"; uv run streamlit run scripts/chat.py
+  ```
+  ```bash
+  LEDGER_VISAO_FINANCEIRO=1 uv run streamlit run scripts/chat.py
+  ```
+- **Sigilo da resposta:** o texto ao solicitante só depende do pedido e de regras públicas, nunca do que a busca encontrou. Um pagamento de outra área e um pagamento inexistente recebem exatamente o mesmo texto (ver `docs/arquitetura.md`).
+- **Conversa:** quando o Ledger pergunta, a resposta da pessoa se junta ao pedido original e ele decide de novo. São no máximo 3 voltas; depois disso, o pedido é escalado.
+- **Registros (fora do git):**
+  - cada decisão vai para `saida/rastros_chat.jsonl`;
+  - cada escalado vai para `saida/fila_humana.csv`, com o motivo e o rastro.
+- **Base sempre em dia:** o rodapé mostra "base atualizada em … · pagamentos até …". Se a base mudar com o chat aberto, a próxima pergunta já usa a versão nova.
+
+As telas abaixo usam a **base sintética de demonstração** (pessoas, fornecedores e pagamentos inventados):
+
+| Envio (pagamento que chegou hoje), com a visão do financeiro ligada | Pergunta e resposta | Escalado (outra área): o mesmo texto de um pagamento inexistente |
+|---|---|---|
+| ![Envio](docs/img/chat_envio.png) | ![Pergunta e resposta](docs/img/chat_pergunta.png) | ![Escalado](docs/img/chat_escalar.png) |
+
+### Demonstração de dado novo (para a banca)
+```bash
+uv run python scripts/demo_dado_novo.py
+```
+O script faz, em ordem:
+1. monta a base sintética numa pasta temporária (só na primeira vez);
+2. grava um arquivo com um pagamento de **hoje**;
+3. roda `atualizar_base.py` sobre essa pasta;
+4. imprime o comando para abrir o chat nessa base, quem escolher e a frase para colar.
+
+Ele nunca toca em `data/` nem em `saida/`. Rodar de novo com o chat aberto mostra a troca de base sem reiniciar.
+
 ## Chegaram dados novos? Faça assim
 1. Copie os arquivos novos para a pasta de entrada (`data/base_candidato/comprovantes/`, ou a pasta em `ENTRADA_PAGAMENTOS`). Não precisa apagar nem renomear os antigos.
 2. Atualize a base. Só os arquivos novos ou alterados são lidos:
@@ -63,8 +119,8 @@ O agente em execução percebe a base nova sozinho, sem reiniciar. Agendamento, 
 
 ## Estrutura
 ```
-src/agente_comprovantes/   código do agente (ingestão, normalização, base, ferramentas, política, LLM)
-scripts/                   pontos de entrada
+src/agente_comprovantes/   código do agente (ingestão, normalização, base, ferramentas, política, LLM, chat, demo)
+scripts/                   pontos de entrada (inclui chat.py, a tela do chat em Streamlit)
 tests/                     testes (pytest)
 docs/                      arquitetura, operação, qualidade dos dados, log de uso de IA, custo
 Dockerfile                 comandos atualizar | lote | chat (dados por volume, chave por variável)

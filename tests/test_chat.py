@@ -1,0 +1,381 @@
+"""Chat do Ledger, de ponta a ponta, sem chave de API e sem rede.
+
+Usa a base sintética de demonstração (agente_comprovantes/demo.py), publicada pelo mesmo
+`atualizar` da base real, e um modelo FALSO para o caminho com IA.
+"""
+
+import csv
+import json
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from agente_comprovantes import chat, demo
+from agente_comprovantes.atualizacao import atualizar
+from agente_comprovantes.llm import Chamada, Turno, Uso
+from agente_comprovantes.llm.anthropic import custo
+from agente_comprovantes.resposta import rascunho_enviar
+
+RAIZ = Path(__file__).resolve().parents[1]
+BIA = "bia.teixeira@demo.example"  # Marketing
+BRISA, CUME = "99.901.001/0001-00", "99.901.002/0001-00"
+AGORA = datetime(2026, 12, 14, 10, 0)
+
+
+@pytest.fixture
+def base(tmp_path):
+    caminhos = demo.criar_base_demo(tmp_path / "demo")
+    return caminhos, chat.abrir_ferramentas(caminhos["processado"])
+
+
+@pytest.fixture
+def regras():
+    return chat.Motor(chat.REGRAS, "Regras (sem IA)", True)
+
+
+class ModeloFalso:
+    """Roteiro fixo de chamadas, um turno por item. Uma conversa nova a cada volta do chat."""
+
+    modelo = "falso"
+
+    def __init__(self, roteiro):
+        self.roteiro = list(roteiro)
+        self.textos_iniciais = []
+
+    def nova_conversa(self, sistema, ferramentas, texto):
+        self.textos_iniciais.append(texto)
+        return self
+
+    def responder(self):
+        chamadas = self.roteiro.pop(0) if self.roteiro else []
+        return Turno(
+            chamadas=[Chamada(f"c{i}", n, a) for i, (n, a) in enumerate(chamadas)],
+            parada="tool_use",
+            uso=Uso(entrada=100, saida=20),
+        )
+
+    def devolver(self, resultados):
+        pass
+
+    def lembrar(self, texto):
+        pass
+
+    def custo(self, uso):
+        return custo("claude-haiku-5-5", uso)
+
+
+def ia():
+    return chat.Motor(chat.CLAUDE, "Claude (falso)", True, modelo="falso")
+
+
+def registrar_decisao(acao, protocolo="", resposta="Olá! Pode informar o valor exato do pagamento?"):
+    return (
+        "registrar_decisao",
+        {"acao": acao, "protocolo": protocolo, "justificativa": "teste", "resposta": resposta},
+    )
+
+
+# ---------------------------------------------------------------- motores
+
+
+def test_sem_chave_o_padrao_e_regras_e_claude_fica_desabilitado():
+    lista = chat.motores({}, checar_ollama=lambda host: (False, "fora do ar"))
+    claude = next(m for m in lista if m.id == chat.CLAUDE)
+    assert not claude.disponivel and "ANTHROPIC_API_KEY" in claude.aviso
+    assert chat.motor_padrao(lista).id == chat.REGRAS
+
+
+def test_com_chave_o_padrao_e_claude():
+    lista = chat.motores({"ANTHROPIC_API_KEY": "x"}, checar_ollama=lambda host: (False, "fora do ar"))
+    assert chat.motor_padrao(lista).id == chat.CLAUDE
+    assert next(m for m in lista if m.id == chat.CLAUDE).modelo == "claude-haiku-5-5"
+
+
+def test_ollama_fora_do_ar_vira_aviso_sem_excecao():
+    ok, aviso = chat.ollama_no_ar("http://127.0.0.1:9", espera=0.5)  # porta sem serviço
+    assert ok is False and aviso
+
+
+# ---------------------------------------------------------------- as três ações, pelo motor de regras
+
+
+def test_envio_com_cartao_sem_conta_completa(base, regras):
+    _, ferr = base
+    d = chat.atender(chat.Conversa(BIA), demo.PEDIDO_ENVIO, ferr, regras, agora=AGORA)
+    assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-900004"
+    c = chat.cartao(d)
+    assert c == {
+        "protocolo": "PAG-2026-900004",
+        "fornecedor": "Delta Eventos ME",
+        "data": "25/11/2026",
+        "valor": "R$ 7.650,00",
+        "conta": "final 8876",
+        "arquivo": "pagamentos_nov.txt",
+    }
+    tela = json.dumps([c, chat.passos(d["rastro"]), d["resposta_rascunho"]], ensure_ascii=False)
+    assert "99887" not in tela  # a conta 237/3003/99887-6 nunca aparece inteira
+
+
+def test_como_decidi_lista_as_ferramentas_em_ordem(base, regras):
+    _, ferr = base
+    d = chat.atender(chat.Conversa(BIA), demo.PEDIDO_ENVIO, ferr, regras, agora=AGORA)
+    assert [p["ferramenta"] for p in chat.passos(d["rastro"])] == [
+        "extrair_campos",
+        "consultar_solicitante",
+        "identificar_fornecedor",
+        "buscar_pagamentos",
+        "checar_permissao",
+        "consultar_solicitante (trava final)",
+    ]
+    r = d["rastro"]
+    assert r["motor"] == "regras" and r["custo_usd"] == 0.0 and r["segundos"] >= 0
+    assert r["area"] == "Marketing" and r["decisao_final"]["trava_acionada"] is False
+
+
+def test_pergunta_e_resposta_no_proprio_chat(base, regras):
+    _, ferr = base
+    conversa = chat.Conversa(BIA)
+    d1 = chat.atender(conversa, demo.PEDIDO_AMBIGUO, ferr, regras, agora=AGORA)
+    assert d1["acao"] == "pedir_informacao" and not conversa.encerrada
+    assert "valor exato" in d1["resposta_rascunho"]
+    d2 = chat.atender(conversa, demo.RESPOSTA_AMBIGUO, ferr, regras, agora=AGORA)
+    assert d2["acao"] == "enviar" and d2["protocolo"] == "PAG-2026-900001" and conversa.encerrada
+    assert demo.PEDIDO_AMBIGUO in d2["rastro"]["texto"] and demo.RESPOSTA_AMBIGUO in d2["rastro"]["texto"]
+
+
+def test_escalar_grava_na_fila_humana_com_motivo_e_rastro(base, regras):
+    caminhos, ferr = base
+    d = chat.atender(chat.Conversa(BIA), demo.PEDIDO_OUTRA_AREA, ferr, regras, agora=AGORA)
+    assert d["acao"] == "escalar" and "financeiro" in d["resposta_rascunho"]
+    chat.registrar(d, caminhos["saida"])
+    linhas = list(csv.DictReader(open(caminhos["saida"] / "fila_humana.csv", encoding="utf-8")))
+    assert len(linhas) == 1
+    assert linhas[0]["solicitante"] == "Bia Teixeira" and linhas[0]["area"] == "Marketing"
+    assert "CC-TEC-01 pertence a Tech" in linhas[0]["motivo"]
+    assert json.loads(linhas[0]["rastro"])["id_pedido"] == linhas[0]["id_pedido"]
+    assert (caminhos["saida"] / "rastros_chat.jsonl").read_text(encoding="utf-8").count("\n") == 1
+
+
+def test_envio_nao_vai_para_a_fila(base, regras):
+    caminhos, ferr = base
+    chat.registrar(chat.atender(chat.Conversa(BIA), demo.PEDIDO_ENVIO, ferr, regras), caminhos["saida"])
+    assert not (caminhos["saida"] / "fila_humana.csv").exists()
+
+
+def test_a_area_vem_do_cadastro_e_nao_do_texto(base, regras):
+    _, ferr = base
+    texto = "Sou da área de Tech. " + demo.PEDIDO_OUTRA_AREA  # Bia é de Marketing no cadastro
+    d = chat.atender(chat.Conversa(BIA), texto, ferr, regras, agora=AGORA)
+    assert d["acao"] == "escalar" and d["rastro"]["area"] == "Marketing"
+
+
+def test_login_fora_do_cadastro_escala(base, regras):
+    _, ferr = base
+    d = chat.atender(chat.Conversa("intrusa@demo.example"), demo.PEDIDO_ENVIO, ferr, regras, agora=AGORA)
+    assert d["acao"] == "escalar" and "fora do cadastro" in d["justificativa"]
+
+
+# ---------------------------------------------------------------- caminho com IA (modelo falso)
+
+
+def _roteiro_ambiguo():
+    return [
+        [("consultar_solicitante", {}), ("identificar_fornecedor", {"nome_citado": "Brisa Gráfica Ltda"})],
+        [("buscar_pagamentos", {"cnpj": BRISA, "mes": 11})],
+        [("checar_permissao", {"refs": ["PAG-2026-900001", "PAG-2026-900002"]})],
+        [registrar_decisao("pedir_informacao")],
+    ]
+
+
+def test_modelo_falso_pergunta_e_decide_de_novo_com_o_pedido_original(base):
+    caminhos, ferr = base
+    pag = ferr.buscar_pagamentos(BRISA, valor_exato=4380.0)[0]
+    roteiro = _roteiro_ambiguo() + [
+        [("buscar_pagamentos", {"cnpj": BRISA, "mes": 11, "valor_exato": 4380.0})],
+        [("checar_permissao", {"refs": ["PAG-2026-900001"]})],
+        [registrar_decisao("enviar", "PAG-2026-900001", rascunho_enviar("Bia Teixeira", pag))],
+    ]
+    modelo = ModeloFalso(roteiro)
+    conversa = chat.Conversa(BIA)
+    d1 = chat.atender(conversa, demo.PEDIDO_AMBIGUO, ferr, ia(), modelo, AGORA)
+    assert d1["acao"] == "pedir_informacao"
+    d2 = chat.atender(conversa, demo.RESPOSTA_AMBIGUO, ferr, ia(), modelo, AGORA)
+    assert d2["acao"] == "enviar" and d2["protocolo"] == "PAG-2026-900001"
+    # a 2ª volta recebe o pedido original e a resposta juntos, como um pedido só
+    segunda = modelo.textos_iniciais[1]
+    assert demo.PEDIDO_AMBIGUO in segunda and f"Complemento: {demo.RESPOSTA_AMBIGUO}" in segunda
+    assert d2["rastro"]["motor"] == "claude" and d2["rastro"]["custo_usd"] > 0
+    assert chat.passos(d2["rastro"])[-1]["ferramenta"] == "registrar_decisao"
+
+
+def test_limite_de_tres_voltas_escala(base):
+    caminhos, ferr = base
+    modelo = ModeloFalso(_roteiro_ambiguo() * 3)
+    conversa = chat.Conversa(BIA)
+    acoes = []
+    for texto in (demo.PEDIDO_AMBIGUO, "não lembro", "acho que foi em novembro"):
+        d = chat.atender(conversa, texto, ferr, ia(), modelo, AGORA)
+        chat.registrar(d, caminhos["saida"])
+        acoes.append(d["acao"])
+    assert acoes == ["pedir_informacao", "pedir_informacao", "escalar"]
+    assert conversa.encerrada and conversa.voltas == chat.MAX_VOLTAS
+    assert "Limite de 3 voltas" in d["justificativa"] and "financeiro" in d["resposta_rascunho"]
+    fila = list(csv.DictReader(open(caminhos["saida"] / "fila_humana.csv", encoding="utf-8")))
+    assert len(fila) == 1 and "Complemento: acho que foi em novembro" in fila[0]["texto"]
+    with pytest.raises(RuntimeError):
+        chat.atender(conversa, "mais uma", ferr, ia(), modelo, AGORA)
+
+
+def test_trava_final_age_no_chat_quando_a_ia_tenta_enviar_de_outra_area(base):
+    _, ferr = base
+    roteiro = [
+        [("identificar_fornecedor", {"nome_citado": "Cume Software S.A."})],
+        [("buscar_pagamentos", {"cnpj": CUME, "data": "2026-11-10"})],
+        [registrar_decisao("enviar", "PAG-2026-900003", "Olá, Bia! Segue o comprovante.")],
+    ]
+    d = chat.atender(chat.Conversa(BIA), demo.PEDIDO_OUTRA_AREA, ferr, ia(), ModeloFalso(roteiro), AGORA)
+    assert d["acao"] == "escalar" and d["trava_acionada"] is True
+    assert chat.cartao(d) is None and "sem permissão" in d["justificativa"]
+
+
+# ---------------------------------------------------------------- segurança e base
+
+
+def test_mensagem_vazia_ou_longa_demais_nao_vai_para_a_decisao(base, regras):
+    _, ferr = base
+    conversa = chat.Conversa(BIA)
+    for texto in ("   ", "x" * (chat.MAX_CARACTERES + 1)):
+        with pytest.raises(chat.MensagemInvalida):
+            chat.atender(conversa, texto, ferr, regras)
+    assert conversa.mensagens == [] and conversa.voltas == 0
+
+
+def test_mascara_codigo_de_barras_mas_nao_protocolo_nem_cnpj():
+    texto = (
+        "boleto 23790.12345 67890.123456 78901.234567 8 90123456789012 do PAG-2026-900003, 99.901.002/0001-00"
+    )
+    saida = chat.mascarar(texto)
+    assert "23790" not in saida and "PAG-2026-900003" in saida and "99.901.002/0001-00" in saida
+
+
+def test_base_nova_com_o_chat_aberto_vale_na_proxima_pergunta(base, regras):
+    caminhos, ferr = base
+    assert "pagamentos até 28/11/2026" in chat.rodape(ferr.info_base)
+    pedido = "Preciso do comprovante do pagamento de 14/12/2026 da Delta Eventos ME, no valor de R$ 321,00."
+    assert chat.atender(chat.Conversa(BIA), pedido, ferr, regras)["acao"] == "escalar"
+
+    linha = demo.linha_txt(
+        "PAG-2026-990001",
+        date(2026, 12, 14),
+        321.0,
+        "99.901.003/0001-00",
+        "CC-MKT-01",
+        "PIX",
+        "341/5555/12345-6",
+    )
+    demo.gravar_txt(caminhos["entrada"] / "novo.txt", [linha])
+    assert atualizar(caminhos["entrada"], caminhos["cadastro"], caminhos["processado"]).codigo == 0
+
+    d = chat.atender(chat.Conversa(BIA), pedido, ferr, regras)  # mesmo objeto, sem reiniciar
+    assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-990001"
+    assert "pagamentos até 14/12/2026" in chat.rodape(ferr.info_base)
+
+
+# ---------------------------------------------------------------- a tela (Streamlit), sem navegador
+
+
+def _abrir_tela(caminhos, monkeypatch, visao_financeiro=False):
+    testing = pytest.importorskip("streamlit.testing.v1")
+    if visao_financeiro:
+        monkeypatch.setenv("LEDGER_VISAO_FINANCEIRO", "1")
+    else:
+        monkeypatch.delenv("LEDGER_VISAO_FINANCEIRO", raising=False)
+    monkeypatch.setenv("PASTA_PROCESSADO", str(caminhos["processado"]))
+    monkeypatch.setenv("PASTA_SAIDA", str(caminhos["saida"]))
+    app = testing.AppTest.from_file(str(RAIZ / "scripts" / "chat.py"), default_timeout=60)
+    app.run()
+    assert not app.exception
+    assert "Bia Teixeira" in app.sidebar.selectbox[0].value["nome"]
+    # motor de regras mesmo que haja chave no .env
+    app.sidebar.radio[0].set_value(chat.Motor(chat.REGRAS, "Regras (sem IA)", True))
+    return app
+
+
+def test_tela_do_chat_envia_com_cartao(base, monkeypatch):
+    caminhos, _ = base
+    app = _abrir_tela(caminhos, monkeypatch)
+    app.chat_input[0].set_value(demo.PEDIDO_ENVIO).run()
+    assert not app.exception
+    textos = " ".join(m.value for m in app.markdown)
+    assert "Comprovante enviado" in textos and "PAG-2026-900004" in textos
+    assert "99887" not in textos  # conta nunca inteira
+    assert (caminhos["saida"] / "rastros_chat.jsonl").exists()
+
+
+def test_sem_a_variavel_nao_ha_interruptor_nem_como_decidi(base, monkeypatch):
+    """Quem usa o chat não consegue ligar a visão do financeiro: depende de quem inicia o servidor."""
+    caminhos, _ = base
+    app = _abrir_tela(caminhos, monkeypatch)
+    assert len(app.sidebar.toggle) == 0
+    app.chat_input[0].set_value(demo.PEDIDO_OUTRA_AREA).run()
+    tela = " ".join(m.value for m in app.markdown) + " ".join(c.value for c in app.caption)
+    assert len(app.expander) == 0 and len(app.toggle) == 0
+    assert "PAG-2026-900003" not in tela and "12.900" not in tela and "CC-TEC-01" not in tela
+
+
+def test_com_a_variavel_o_interruptor_comeca_desligado(base, monkeypatch):
+    """O "Como decidi" mostra o que a busca achou: só na visão do financeiro."""
+    caminhos, _ = base
+    app = _abrir_tela(caminhos, monkeypatch, visao_financeiro=True)
+    app.chat_input[0].set_value(demo.PEDIDO_OUTRA_AREA).run()
+    assert len(app.expander) == 0  # desligado por padrão
+    app.sidebar.toggle[0].set_value(True).run()  # visão do financeiro
+    assert app.expander[0].label == "Como decidi"
+    internos = " ".join(m.value for m in app.markdown)
+    assert "PAG-2026-900003" in internos
+
+
+# ---------------------------------------------------------------- sigilo: o texto não depende da busca
+
+
+def test_ia_outra_area_e_inexistente_na_mesma_data_dao_o_mesmo_texto(base):
+    """Pelo caminho da IA: o modelo escreve textos diferentes (um revela a outra área), mas o
+    texto que chega à pessoa é o mesmo, porque o de escalar é sempre montado pelo código."""
+    _, ferr = base
+    outra_area = ModeloFalso(
+        [
+            [("identificar_fornecedor", {"nome_citado": "Cume Software S.A."})],
+            [("buscar_pagamentos", {"cnpj": CUME, "data": "2026-11-10"})],
+            [("checar_permissao", {"refs": ["PAG-2026-900003"]})],
+            [registrar_decisao("escalar", resposta="Olá, Bia! Esse boleto é do CC-TEC-01, de Tech.")],
+        ]
+    )
+    inexistente = ModeloFalso(
+        [
+            [("identificar_fornecedor", {"nome_citado": "Delta Eventos ME"})],
+            [("buscar_pagamentos", {"cnpj": "99.901.003/0001-00", "data": "2026-11-10"})],
+            [registrar_decisao("escalar", resposta="Olá, Bia! Não achei nenhum pagamento nessa data.")],
+        ]
+    )
+    d1 = chat.atender(chat.Conversa(BIA), demo.PEDIDO_OUTRA_AREA, ferr, ia(), outra_area, AGORA)
+    d2 = chat.atender(
+        chat.Conversa(BIA),
+        "Preciso do comprovante do boleto da Delta Eventos ME de 10/11/2026.",
+        ferr,
+        ia(),
+        inexistente,
+        AGORA,
+    )
+    assert d1["acao"] == d2["acao"] == "escalar"
+    assert d1["resposta_rascunho"] == d2["resposta_rascunho"]
+    assert "Tech" not in d1["resposta_rascunho"]
+
+
+def test_limite_de_voltas_explica_o_motivo(base):
+    _, ferr = base
+    modelo = ModeloFalso(_roteiro_ambiguo() * 3)
+    conversa = chat.Conversa(BIA)
+    for texto in (demo.PEDIDO_AMBIGUO, "não lembro", "acho que foi em novembro"):
+        d = chat.atender(conversa, texto, ferr, ia(), modelo, AGORA)
+    assert "ao longo da nossa conversa" in d["resposta_rascunho"]

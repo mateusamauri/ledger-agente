@@ -142,3 +142,92 @@ Registro de todo trecho relevante feito com ajuda de IA: o que foi pedido, o que
 - **Decisões tomadas por mim:** `tests/dados/pedidos_reescritos.csv` (60 pedidos reescritos, derivados da base) entra no git porque os testes dependem dele. `.gitignore` e `pyproject.toml` vão no primeiro commit.
 - **Não feito:** `ruff format --check` acusa 19 arquivos fora do formato. O projeto só exige `ruff check`, então nada foi reformatado.
 - **Como validei:** `pytest` completo com a base real (181 passando), `ruff check` limpo, `git add --dry-run` revisado antes do commit.
+
+### 2026-12-14 — Chat do Ledger (modo conversa) e demonstração de dado novo
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** um chat onde a pessoa pede o comprovante e o Ledger resolve na hora, usando o mesmo núcleo de decisão do lote.
+- **Prompt resumido:**
+  - Streamlit ou FastAPI (escolher e justificar);
+  - identidade pelo login, simulado por uma lista do cadastro;
+  - motores na barra lateral (regras, Ollama, Claude);
+  - "Como decidi" a partir do rastro;
+  - voltas de pergunta e resposta, com limite de 3;
+  - cartão de envio e fila humana;
+  - rodapé com a versão da base;
+  - segurança da tela;
+  - `scripts/demo_dado_novo.py`, rastros fora do git, README com capturas.
+- **Escolha:** Streamlit. Os componentes de chat já existem, tudo fica em Python e o código roda no servidor, então a chave não vai ao navegador. Ele já estava previsto no `pyproject.toml` (extra `demo`).
+- **Resultado:**
+  - `chat.py`: o núcleo da conversa, sem interface;
+  - `demo.py`: a base sintética;
+  - `scripts/chat.py`: a tela;
+  - `scripts/demo_dado_novo.py`, `.streamlit/config.toml` e o comando `chat` no Docker;
+  - 17 testes em `tests/test_chat.py`, sem chave e sem rede. Eles cobrem as três ações, o modelo falso perguntando e decidindo de novo com o pedido original, o limite de 3 voltas, a trava agindo no chat, a área vinda do cadastro e não do texto, a troca de base com o chat aberto e a tela via `streamlit.testing`.
+- **Decisões tomadas pela IA (para revisão):**
+  - **Limite de voltas:** são "3 voltas" = 3 decisões por pedido. Se a 3ª ainda for `pedir_informacao`, vira `escalar`. A pessoa responde no máximo 2 vezes.
+  - **Resposta da pessoa:** entra como "Complemento: …" depois do pedido original, e o pedido inteiro é decidido de novo, sem memória escondida.
+  - **Rastro do motor de regras:** um gravador embrulha as ferramentas e anota as chamadas no formato do rastro do agente. Ele só observa e não muda nenhuma regra.
+  - **Base sintética** (pessoas e fornecedores inventados, `@demo.example`), em vez de uma cópia da base real, no `demo_dado_novo.py` e nas capturas de tela. Ela atualiza em menos de 1 s (a base real levaria cerca de 1 min) e não mostra dado de ninguém. O script recusa as pastas `data/` e `saida/`.
+  - **Máscara da tela:** troca sequências de 20 ou mais dígitos (o mesmo corte do validador de código de barras). CNPJ e protocolo continuam visíveis.
+  - **Motor padrão:** Claude se houver chave; senão, regras.
+- **Erros da IA corrigidos na sessão:**
+  - a ordem das mensagens do `demo_dado_novo.py` saía trocada (faltava `flush` antes do subprocesso);
+  - o ícone do escalar ficava quase invisível;
+  - o botão "Deploy" do Streamlit aparecia (desligado no `config.toml`).
+- **Achado:** o `versao.json` da base real ainda aponta o cadastro para a pasta antiga `AgenteFinanceiro`. Não quebra nada, porque o código cai no cadastro já carregado, e some na próxima execução do `atualizar_base.py`.
+- **Não testado:**
+  - o motor Ollama de verdade (o Ollama não está instalado; a tela mostra o aviso);
+  - o motor Claude de verdade (não há chave nesta máquina);
+  - a imagem Docker.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:**
+  - `pytest` completo (198 passando) e `ruff check`;
+  - o chat rodando no navegador (Edge via Playwright, numa pasta temporária fora do projeto) nas 3 conversas das capturas;
+  - a troca de base ao vivo: página aberta, `demo_dado_novo.py` rodado por fora, e a pergunta seguinte achou o pagamento novo sem reiniciar.
+
+### 2026-12-14 — Sigilo da resposta: o texto ao solicitante não pode depender da busca
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Origem:** a falha foi **apontada na revisão**, não pela IA.
+  - A proposta inicial era explicar o motivo do escalar ("esse pagamento é de um centro de custo de outra área").
+  - A IA conferiu a política e notou que esse texto confirmaria a existência do pagamento a quem não pode vê-lo.
+  - Na revisão, a regra ficou mais rigorosa: o texto só pode depender do pedido e de regras públicas, porque a **diferença** entre duas respostas já revela se o pagamento existe.
+  - Antes desta sessão, isso já vazava: o texto de pedir dizia "Encontramos N pagamentos", contando os de outras áreas, e o aviso de atraso só aparecia quando a busca voltava vazia.
+- **Prompt resumido:**
+  - lista fechada de motivos decididos antes da busca;
+  - texto único para tudo que depende da busca;
+  - aviso de atraso só pela data;
+  - pedir sem contagem;
+  - validador e prompt com os mesmos limites;
+  - teste de indistinguibilidade;
+  - 200/200 sem mudar ação.
+- **Resultado:**
+  - `politica.resposta_de_escalar` passa a gerar o texto de **todo** escalar: regras, IA, trava, falha e o limite de voltas do chat;
+  - `motivo_publico` e `aviso_do_pedido` ficam só com pedido, cadastro e `pagamentos_ate`;
+  - `identificar_fornecedor(so_cadastro=True)`;
+  - em `resposta.py`: `MOTIVOS_PUBLICOS`, o texto `CONFERENCIA` e `validar_sem_detalhes`;
+  - no agente, o texto de escalar do modelo é sempre descartado (fica no rastro);
+  - o prompt do agente foi ajustado;
+  - 17 testes novos (198 → 215).
+- **Escolha no item 4 (pedir_informacao):** não informar a quantidade. Contar só os permitidos ficaria incoerente quando há 1 permitido e outros de outra área: o texto diria "1 pagamento" e ainda perguntaria qual.
+- **Conferências:**
+  - decisor por regras nos 8.000 pedidos, antes e depois: **zero** diferenças de ação, protocolo e arquivo;
+  - `avaliar.py`: 200/200, com zero envios indevidos;
+  - nenhum texto de pedir ou escalar viola o validador;
+  - os escalados caem em 5 textos (sem a saudação): conferência 1.367; fornecedor 285; folha 200; "ontem" 100; conferência com aviso de atraso 48.
+- **Achados e correções durante a sessão (pela IA):**
+  - **"Como decidi" para quem pede.** No chat da fase anterior, a seção aparecia para quem pede e mostrava os pagamentos achados, inclusive de outra área, o que anulava a regra. Erro da própria IA; foi visto nas capturas de tela. Virou visão do financeiro, desligada por padrão, com teste.
+  - **Fornecedor com pagamentos.** Se o motivo "fornecedor" usasse também os nomes vindos dos pagamentos, um fornecedor fora do cadastro com pagamentos teria texto diferente de um inventado. A consulta passou a ser só no cadastro, com teste.
+  - **Zona cinzenta.** Um nome como "Litoral" contra "Litoral Comunicação S.A." caía no motivo "fornecedor" mesmo quando o agente tinha achado o fornecedor, e o texto seria falso. O motivo agora só vale quando o cadastro não tem nada parecido.
+  - **Aviso de atraso.** O aviso aparecia junto de motivos sem relação, como "folha só para RH e Finanças" seguido de "pode ainda não ter chegado", em 349 pedidos. Agora ele só acompanha o texto único e o motivo "ontem".
+- **Ajuste pedido na revisão final:** o interruptor da visão do financeiro não pode estar ao alcance de quem usa o chat.
+  - Agora ele só existe se o servidor for iniciado com `LEDGER_VISAO_FINANCEIRO=1`; em produção, a visão viria do perfil no SSO.
+  - Teste: sem a variável, a tela não tem o interruptor nem o "Como decidi" (216 testes passando).
+- **Limite que continua (decisão de política, não alterada):** a ação ainda pode revelar algo. Com 1 pagamento da área e 1 de outra, o resultado é `pedir_informacao`; só com o da área, seria `enviar`. Isso vem da regra 3.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:**
+  - `pytest` completo e `ruff check`;
+  - comparação das decisões nos 8.000 pedidos antes e depois;
+  - `scripts/avaliar.py`;
+  - o chat no navegador (capturas refeitas).

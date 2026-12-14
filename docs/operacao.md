@@ -64,12 +64,26 @@ O "Último resultado" da tarefa mostra o código de saída (0, 1 ou 2); um alert
 ### Na chegada do arquivo (nuvem ou Airflow)
 Num ambiente de nuvem, o gatilho natural é o evento de "objeto criado" do bucket onde o banco ou o ERP deposita os arquivos (S3 Event Notification, GCS Pub/Sub, Azure Event Grid). Esse evento chama uma função ou um job de contêiner que roda `atualizar` sobre o bucket montado ou copiado. Como a atualização é idempotente e tem trava, vários eventos em sequência (lote de 20 arquivos chegando de uma vez) não fazem mal: o primeiro publica, e os seguintes ou encontram a trava (código 1) ou não acham mudança (código 0). Uma alternativa melhor é agrupar os eventos por alguns minutos (debounce) antes de chamar. No Airflow, um `FileSensor` ou um sensor de bucket seguido de um `BashOperator`/`DockerOperator` com `atualizar` faz o mesmo papel, e o código de saída 2 deve falhar a task para disparar o alerta do DAG.
 
+## Chat
+
+```bash
+streamlit run scripts/chat.py                       # base em data/processado, saídas em saida/
+docker run --rm -p 8501:8501 -v /dados:/app/data -v /saidas:/app/saida agente-comprovantes chat   # não testado
+```
+As variáveis `PASTA_PROCESSADO`, `CADASTRO` e `PASTA_SAIDA` trocam as pastas.
+
+O que monitorar:
+- `saida/fila_humana.csv`: é a fila do financeiro enquanto não houver integração com a ferramenta de chamados;
+- `saida/rastros_chat.jsonl`: guarda cada decisão do chat, com o motor, o tempo e o custo.
+
+Os dois trazem o texto dos pedidos e ficam fora do git.
+
 ## Pontos de integração (documentados, não implementados)
 
 | Ponto | Hoje no case | Em produção |
 |---|---|---|
 | Chegada dos pagamentos | pasta local (`ENTRADA_PAGAMENTOS`) | arquivos de retorno do banco (CNAB/extrato) ou exportação do ERP depositados num bucket ou SFTP; a pasta passa a ser essa área de pouso, somente leitura para o agente |
-| Identidade do solicitante | e-mail ou id do Slack conferido no cadastro (`centros_de_custo.xlsx`) | login único (SSO/OIDC) da empresa; a área vem do diretório de RH (SCIM), não de uma planilha |
+| Identidade do solicitante | e-mail ou id do Slack conferido no cadastro (`centros_de_custo.xlsx`); no chat, a pessoa escolhida na lista do cadastro (simula o login) | login único (SSO/OIDC) da empresa; a área vem do diretório de RH (SCIM), não de uma planilha |
 | Fila do financeiro | `escalar` fica em `saida/predicoes.csv` | criar o chamado na fila do financeiro (Jira Service Management, ServiceNow etc.) com a justificativa e o rastro |
 | Chave da API | `.env` local ou variável de ambiente no contêiner | cofre de segredos (AWS Secrets Manager, Azure Key Vault, Vault), injetado como variável de ambiente no início do job; nunca no código nem na imagem |
 | Comprovante enviado | protocolo e arquivo na predição | anexar o PDF do comprovante do sistema do banco, com registro de quem recebeu o quê |
