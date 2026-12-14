@@ -1,0 +1,61 @@
+id_pedido,texto_reescrito,variacao
+PED-0003,"Bom dia! Ontem saiu um pagamento p/ Ribeiro & Cavalcanti Suprim. Ltda, vcs conseguem me mandar o comprovante?",ordem; abreviação
+PED-0045,"Me manda o comprovante da Vanguarda Treinamentos S/A? Foram R$ 756,90, pagos no dia catorze de agosto.",data por extenso; abreviação S/A
+PED-0279,"Ribeiro e Macedo Tecnologia EPP: preciso do comprovante, valor de cinco mil novecentos e vinte e seis reais e sessenta e seis centavos.",valor por extenso; & trocado por e
+PED-0444,"Comprovante do pgto à Maré Consultoria EPP, por favor: 23/4, R$ 1889,77.",abreviação; data D/M; valor sem ponto
+PED-0471,"vcs têm aí o comprovante de pagamento pra Litoral Telecom ME? obrigada",informal
+PED-0522,"Setembro, R$ 3.925,47, Pulsar Materiais Ltda. Preciso desse comprovante.",ordem invertida
+PED-0590,"Pra prestação de contas preciso do comprovante de sete mil, quinhentos e sessenta e nove reais e noventa centavos pagos à Rota Representações Ltda.",valor por extenso; ordem
+PED-0592,"Preciso do comprovante de um pagamento à Delta Construções Ltda lá de março.",mês no fim
+PED-0602,"comprovante da Panpa Engenharia ME, pago dia treze de maio, uns oito mil e duzentos.",erro de digitação novo; data e valor por extenso
+PED-0622,"Vocês me mandam o comprovante do pagto de maio da Jacarandá Eng. S.A.?",abreviação; ordem
+PED-0641,"Outubro: preciso do comprovante da Pinheiro & Costa Assessoria Ltda.",ordem
+PED-0673,"Orbital Produções S.A., 04/05/2026, R$ 2.207,83 — preciso desse comprovante.",ordem; data completa
+PED-0787,"Alguém pode me passar o comprovante da Colméia Consultoria Ltda?",acento errado
+PED-0809,"Preciso do comprovante da folha de pgto de out/26, que deu R$ 1.572.281,03.",mês abreviado; abreviação
+PED-0882,"Me ajuda com o comprovante: Orbital Manutenção Ltda, vinte e quatro mil trezentos e oitenta e oito reais e quarenta e três centavos.",valor por extenso
+PED-0925,"Tavares e Silva Construções Ltda, R$2370,38. Tem o comprovante?",& trocado por e; valor sem ponto
+PED-0989,"Comprovante de R$ 964,88 da Topazio Telecom Ltda, é pra prestação de contas.",sem acento; ordem
+PED-1085,"Tem como mandar o comprovante da Sirius Comunicação? Pagamos em outubro.",reformulação
+PED-1100,"Preciso do comprovante de uma transferência p/ Tavares & Silva Tec. S.A. no valor de 3.635,30.",abreviação Tec.
+PED-1120,"Oi, foi feito um pix de 21.325,55 pra Cometa Telecom ME em 11 de maio; podem me enviar o comprovante?",duas informações numa frase; data por extenso
+PED-1225,"Boleto da Jacarandá Construções S.A., dia doze de março, R$ 1.131,15 — me mandam o comprovante?",data por extenso; ordem
+PED-1263,"Lacerda & Barbosa Engenharia Ltda: boleto de quatorze de agosto, R$ 1.995,91. Comprovante, por favor.",data por extenso; ordem
+PED-1272,"Me envia o comprovante do pagamento dos salários de julho? Foi 1.292.830,71.",folha chamada de salários
+PED-1277,"Estrela Telecom Ltda recebeu 15.562,02 em 8 de abril; preciso do comprovante.",voz invertida; duas informações numa frase
+PED-1305,"pago em 22/7 via boleto, R$ 10.786,64, pra Alvorada Tecnologia Ltda. me mandam o comprovante?",ordem; data D/M
+PED-1369,"Urgente: comprovante de pagamento da Litoral Consult. ME.",abreviação
+PED-1402,"comprovante da TED pra Alvorada Construções ME, 3.820,18, feita no dia 12 de maio",ordem; data por extenso
+PED-1484,"Para fechar a prestação de contas falta o comprovante de 2.223,16 da Souza & Lacerda Tecnologia S/A.",abreviação S/A; ordem
+PED-1509,"Preciso urgente do comprovante do fornecedor Ribeiro & Macedo Tecnologia EPP.",reformulação
+PED-1530,"Carvaho & Pinheiro Logística EPP: pagamento de 1º de agosto, mil e trezentos e pouco. Me mandam?",erro de digitação novo; 1º; valor e pouco
+PED-1585,"Comprovante da Tupã Assessoria S.A., por favor.",curto
+PED-1651,"Março, Litoral Suprimentos Ltda, valor R$ 3.125,53: preciso do comprovante.",ordem invertida
+PED-1684,"Preciso do comprovante do que pagamos em julho para a Lacerda & Costa Logística Ltda.",reformulação
+PED-1691,"pix 19/10 de R$ 2.019,54 pra Delta Suprimentos Ltda — podem mandar o comprovante?",ordem; telegráfico
+PED-1710,"Preciso do comprovante: Praça Logística S.A., vinte e três de abril, R$ 612,43.",data por extenso
+PED-1716,"Podem mandar comprovante Litoral Sistemas SA?",sem pontuação em SA
+PED-1789,"Comprovante da Brisa Representações ME, aquele de vinte e cinco mil cento e vinte e cinco reais e sessenta e seis centavos, pra prestação de contas.",valor por extenso
+PED-1858,"Savana Soluçoes S.A., pagamento do dia 14/01 de aproximadamente R$ 1.400. Preciso do comprovante.",erro de digitação novo; valor aproximado sem mil
+PED-1872,"Junho — comprovante da Nexo Comunicação ME, pode ser?",ordem
+PED-1883,"Cerrado Manutenção ME, seis mil quatrocentos e vinte e um reais e dez centavos. Me mandam o comprovante?",valor por extenso
+PED-1906,"Comprovante do pagamento feito em 26 de agosto pra Silva & Fontes Comunicação EPP (R$ 1.794,97), por favor.",data por extenso; ordem
+PED-1928,"Vanguada Tecnologia Ltda, dia 24/08, algo perto de novecentos reais. Preciso do comprovante.",erro de digitação novo; valor aproximado por extenso
+PED-1961,"comprov. da Colmeia Materiais EPP?",abreviação
+PED-2006,"Preciso do comprovante da folha de outubro de 2026 (R$ 1.572.281,03).",reformulação
+PED-2011,"Comprovante da Zenite Construções, pago em outubro, por favor.",sem acento
+PED-2019,"Em outubro pagamos a Oasis Materiais. Podem me mandar o comprovante?",sem acento; ordem
+PED-2146,"comprovante do pagamento de agosto da Âmbar Tecnologia Ltda",ordem
+PED-2172,"Vanguarda Serviços ME, mês de agosto — me enviam o comprovante?",ordem
+PED-2286,"Oásis Assessoria — pagamento de outubro, preciso do comprovante.",ordem
+PED-2341,"Comprovante de 625,93 pra Maré Serviços EPP, pode ser?",curto
+PED-2555,"Cavalcanti & Tavares Transportes Ltda, março. Comprovante, por favor.",telegráfico
+PED-2804,"Me passa o comprovante da Cerrado Materiais Ltda? Vinte mil setecentos e dezenove reais e cinquenta centavos.",valor por extenso
+PED-3244,"Eixo Consultoria S.A. — R$ 2.970,02. Consegue o comprovante?",telegráfico
+PED-4065,"Pra prestação de contas: comprovante da Cometa Suprimentos ME, quatro mil novecentos e dezessete reais e noventa e cinco centavos.",valor por extenso
+PED-4186,"Alvorda Logística Ltda, 4 de maio, uns doze mil e seiscentos. Tem o comprovante?",erro de digitação novo; valor aproximado por extenso
+PED-4454,"Vanguara Treinamentos Ltda, pago na semana do dia 10 de março, cerca de seis mil e trezentos.",erro de digitação novo; semana do dia; valor por extenso
+PED-4815,"Comprovante da folha de agosto/2026 — R$ 1.297.055,35.",mês/ano
+PED-5084,"Preciso do comprovante do pagamento de salários de setembro (1.254.723,42).",folha chamada de salários
+PED-6000,"Folha de pagamento, mês 10, valor R$ 1.572.281,03: me mandam o comprovante?",mês em número
+PED-6465,"Comprovante da folha (setembro), R$ 1.254.723,42, por favor.",parênteses

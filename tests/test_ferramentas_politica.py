@@ -1,0 +1,285 @@
+"""Ferramentas, política e resposta, com uma base de pagamentos pequena montada à mão."""
+
+from collections import defaultdict
+from datetime import date, datetime
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from agente_comprovantes.cadastro import Cadastro
+from agente_comprovantes.ferramentas import Ferramentas, checar_permissao
+from agente_comprovantes.normalizacao import chave_nome
+from agente_comprovantes.pedidos import extrair
+from agente_comprovantes.politica import aviso_de_atraso, decidir_por_regras, trava_final
+from agente_comprovantes.resposta import rascunho_enviar, validar_resposta
+
+LITORAL = "99.301.506/0001-00"
+PAMPA = "99.300.700/0001-00"
+ARAUJO = "99.300.800/0001-00"
+ESPECIAL = "99.120.220/0001-00"
+FOLHA = "99.122.222/0001-00"
+FORA = "99.300.005/0001-00"
+
+
+def pagamento(protocolo, cnpj, data, valor, cc, **extra):
+    base = {"protocolo": protocolo, "cnpj": cnpj, "data": data, "valor": valor, "cc": cc, "forma": "PIX",
+            "favorecido": extra.pop("favorecido", "x"), "nome_cadastro": None, "cc_padrao_fornecedor": None,
+            "conta_destino": "001/8932/33774-4", "codigo_barras": None, "arquivo": f"{protocolo}.xml",
+            "marcas": [], "confiavel": True, "via": 1}
+    base.update(extra)
+    return base
+
+
+@pytest.fixture
+def ferr(tmp_path):
+    cad = Cadastro(
+        area_do_cc={"CC-MKT-01": "Marketing", "CC-TEC-01": "Tech", "CC-RH-02": "RH", "CC-PRD-01": "Produtos"},
+        fornecedores={
+            LITORAL: {"nome": "Litoral Comunicação S.A.", "cc_padrao": "CC-MKT-01"},
+            PAMPA: {"nome": "Pampa Engenharia ME", "cc_padrao": "CC-TEC-01"},
+            ARAUJO: {"nome": "Araújo & Costa Produções ME", "cc_padrao": "CC-MKT-01"},
+            ESPECIAL: {"nome": "Pesquisa Mercado Faro Ltda", "cc_padrao": "CC-PRD-01"},
+            FOLHA: {"nome": "Folha de pagamento - Colaboradores", "cc_padrao": "CC-RH-02"},
+        },
+        cnpjs_por_nome=defaultdict(set),
+        solicitantes=[
+            {"nome": "Camila Rocha", "email": "c@x", "area": "Marketing"},
+            {"nome": "Aline Barros", "email": "a@x", "area": "Tech"},
+            {"nome": "Renata Costa", "email": "r@x", "area": "RH"},
+        ],
+    )
+    for cnpj, f in cad.fornecedores.items():
+        cad.cnpjs_por_nome[chave_nome(f["nome"])].add(cnpj)
+    pags = [
+        pagamento("PAG-2026-000001", LITORAL, date(2026, 5, 7), 2225.38, "CC-MKT-01", conta_destino="001/1706/12631-5"),
+        pagamento("PAG-2026-000002", LITORAL, date(2026, 5, 20), 990.00, "CC-MKT-01"),
+        pagamento("PAG-2026-000003", PAMPA, date(2026, 5, 13), 8181.30, None, cc_padrao_fornecedor="CC-TEC-01",
+                  marcas=["cc_ausente"]),
+        pagamento("PAG-2026-000004", PAMPA, date(2026, 6, 1), 500.00, "CC-TEC-01", marcas=["valor_negativo"],
+                  confiavel=False),
+        pagamento("PAG-2026-000005", FOLHA, date(2026, 10, 5), 1572281.03, "CC-RH-02"),
+        pagamento("PAG-2026-000006", FORA, date(2026, 3, 3), 100.00, None, favorecido="CERRADO SUPRIMENTOS S.A.",
+                  marcas=["fornecedor_fora_cadastro", "cc_ausente"]),
+        pagamento("PAG-2026-000007", ESPECIAL, date(2026, 4, 2), 3000.00, "CC-PRD-01"),
+    ]
+    caminho = tmp_path / "pagamentos.parquet"
+    pq.write_table(pa.Table.from_pylist(pags), caminho)
+    pedidos = [
+        {"id_pedido": "PED-MKT", "solicitante": "Camila Rocha", "email": "c@x", "area": "Marketing",
+         "solicitante_no_cadastro": True},
+        {"id_pedido": "PED-TEC", "solicitante": "Aline Barros", "email": "a@x", "area": "Tech",
+         "solicitante_no_cadastro": True},
+        {"id_pedido": "PED-RH", "solicitante": "Renata Costa", "email": "r@x", "area": "RH",
+         "solicitante_no_cadastro": True},
+    ]
+    return Ferramentas(cad, caminho, pedidos)
+
+
+# ---------------------------------------------------------------- identificar_fornecedor
+
+def test_nome_exato_ignora_acento_caixa_espacos(ferr):
+    r = ferr.identificar_fornecedor("LITORAL  comunicacao S.A.")
+    assert r["confianca"] == "alta" and r["candidatos"][0]["cnpj"] == LITORAL
+
+
+def test_nome_curto_de_especial_por_palavra_inteira(ferr):
+    assert ferr.identificar_fornecedor("Faro")["candidatos"][0]["cnpj"] == ESPECIAL
+    assert ferr.identificar_fornecedor("Faróis Produções")["confianca"] == "nenhum"  # inexistente
+
+
+def test_erro_de_digitacao_confirmado_e_alta(ferr):
+    r = ferr.identificar_fornecedor("Pama Engenharia ME")
+    assert r["confianca"] == "alta" and r["candidatos"][0]["cnpj"] == PAMPA
+
+
+def test_inexistente_parecido_cai_na_zona_cinzenta(ferr):
+    # "Marujo" ~ "Araujo" = 83,3 na primeira palavra, mas o nome inteiro não confirma
+    assert ferr.identificar_fornecedor("Marujo Produções")["confianca"] == "baixa"
+
+
+def test_coral_engenharia_nao_vira_fornecedor_real(ferr):
+    assert ferr.identificar_fornecedor("Coral Engenharia")["confianca"] == "nenhum"
+
+
+def test_fornecedor_fora_do_cadastro_e_reconhecido_pelos_pagamentos(ferr):
+    r = ferr.identificar_fornecedor("Cerrado Suprimentos S.A.")
+    assert r["confianca"] == "alta" and r["candidatos"][0]["no_cadastro"] is False
+
+
+# ---------------------------------------------------------------- buscar_pagamentos
+
+def test_busca_por_filtros(ferr):
+    assert len(ferr.buscar_pagamentos(LITORAL)) == 2
+    assert len(ferr.buscar_pagamentos(LITORAL, mes=5)) == 2
+    assert [p["protocolo"] for p in ferr.buscar_pagamentos(LITORAL, data=date(2026, 5, 7))] == ["PAG-2026-000001"]
+    assert len(ferr.buscar_pagamentos(LITORAL, valor_exato=990.0)) == 1
+
+
+def test_valor_aproximado_respeita_a_precisao_do_texto(ferr):
+    # "8,2 mil" -> 8200 ± 50 aceita 8.181,30; "8,1 mil" -> 8100 ± 50 não aceita
+    assert len(ferr.buscar_pagamentos(PAMPA, valor_aproximado=8200, tolerancia=50)) == 1
+    assert len(ferr.buscar_pagamentos(PAMPA, valor_aproximado=8100, tolerancia=50)) == 0
+
+
+def test_folha_busca_pelo_mes_de_referencia(ferr):
+    assert len(ferr.buscar_pagamentos(folha=True, mes=10)) == 1
+    assert len(ferr.buscar_pagamentos(folha=True, mes=9)) == 0
+
+
+def test_busca_devolve_nao_confiaveis_marcados(ferr):
+    (p,) = ferr.buscar_pagamentos(PAMPA, mes=6)
+    assert p["confiavel"] is False
+
+
+# ---------------------------------------------------------------- checar_permissao
+
+def test_permissao(ferr):
+    cad = ferr.cad
+    litoral, pampa_sem_cc, folha, fora = (ferr.buscar_pagamentos(LITORAL, valor_exato=990.0)[0],
+                                          ferr.buscar_pagamentos(PAMPA, mes=5)[0],
+                                          ferr.buscar_pagamentos(folha=True, mes=10)[0],
+                                          ferr.buscar_pagamentos(FORA)[0])
+    assert checar_permissao(cad, "Marketing", litoral)["permitido"]
+    assert not checar_permissao(cad, "Tech", litoral)["permitido"]
+    assert checar_permissao(cad, "Tech", pampa_sem_cc)["permitido"]            # usa o CC padrão
+    assert checar_permissao(cad, "Finanças", folha)["permitido"]
+    assert not checar_permissao(cad, "Marketing", folha)["permitido"]          # regra 1
+    assert not checar_permissao(cad, "Marketing", fora)["permitido"]           # fora do cadastro e sem CC
+
+
+def test_consultar_solicitante(ferr):
+    assert ferr.consultar_solicitante("PED-MKT") == {"nome": "Camila Rocha", "email": "c@x", "area": "Marketing"}
+    assert ferr.consultar_solicitante("PED-NAO-EXISTE") is None
+
+
+# ---------------------------------------------------------------- política
+
+def decidir(ferr, id_pedido, texto):
+    return decidir_por_regras({"id_pedido": id_pedido, **extrair(texto)}, ferr)
+
+
+def test_enviar_pagamento_unico_da_area(ferr):
+    d = decidir(ferr, "PED-MKT", "Preciso do comprovante de R$ 2.225,38 para a Litoral Comunicação S.A., feito em 2026-05-07.")
+    assert (d["acao"], d["protocolo"], d["arquivo"]) == ("enviar", "PAG-2026-000001", "PAG-2026-000001.xml")
+    assert "2631" not in d["resposta_rascunho"] and "final 6315" in d["resposta_rascunho"]
+
+
+def test_outra_area_escala(ferr):
+    d = decidir(ferr, "PED-TEC", "Preciso do comprovante de R$ 2.225,38 para a Litoral Comunicação S.A., feito em 2026-05-07.")
+    assert d["acao"] == "escalar" and d["protocolo"] == ""
+
+
+def test_varios_pagamentos_da_area_pede_informacao(ferr):
+    d = decidir(ferr, "PED-MKT", "Podem me mandar o comprovante da Litoral Comunicação S.A.?")
+    assert d["acao"] == "pedir_informacao" and "data ou o valor" in d["resposta_rascunho"]
+
+
+def test_varios_pagamentos_de_outra_area_escala(ferr):
+    assert decidir(ferr, "PED-TEC", "Podem me mandar o comprovante da Litoral Comunicação S.A.?")["acao"] == "escalar"
+
+
+def test_saiu_ontem_escala(ferr):
+    d = decidir(ferr, "PED-MKT", "preciso do comprovante do pagamento da Litoral Comunicação S.A. que saiu ontem.")
+    assert d["acao"] == "escalar"
+
+
+def test_confianca_baixa_e_nenhum_escalam(ferr):
+    assert decidir(ferr, "PED-MKT", "Qual o comprovante da Marujo Produções?")["acao"] == "escalar"
+    assert decidir(ferr, "PED-MKT", "Qual o comprovante da Coral Engenharia?")["acao"] == "escalar"
+
+
+def test_pagamento_unico_nao_confiavel_escala(ferr):
+    assert decidir(ferr, "PED-TEC", "Preciso do comprovante da Pampa Engenharia ME de junho.")["acao"] == "escalar"
+
+
+def test_erro_de_digitacao_e_valor_aproximado_envia(ferr):
+    d = decidir(ferr, "PED-TEC", "Podem mandar o comprovante da Pama Engenharia ME paga em 13 de maio? Foi cerca de R$ 8,2 mil.")
+    assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-000003"
+
+
+def test_folha(ferr):
+    assert decidir(ferr, "PED-RH", "Oi, preciso do comprovante do pagamento da folha de outubro.")["acao"] == "enviar"
+    assert decidir(ferr, "PED-MKT", "Oi, preciso do comprovante do pagamento da folha de outubro.")["acao"] == "escalar"
+
+
+def test_trava_final_bloqueia_envio_sem_permissao(ferr):
+    # Simula um decisor (ex.: a IA) que tentou enviar o comprovante da Litoral para alguém de Tech.
+    pag = ferr.buscar_pagamentos(LITORAL, valor_exato=990.0)[0]
+    tentativa = {"id_pedido": "PED-TEC", "acao": "enviar", "protocolo": pag["protocolo"], "arquivo": pag["arquivo"],
+                 "justificativa": "x", "resposta_rascunho": rascunho_enviar("Aline", pag), "pagamento": pag,
+                 "identificacao": None, "trava_acionada": False}
+    d = trava_final(tentativa, ferr)
+    assert d["acao"] == "escalar" and d["trava_acionada"] and d["protocolo"] == ""
+
+
+def test_trava_final_bloqueia_nao_confiavel(ferr):
+    pag = ferr.buscar_pagamentos(PAMPA, mes=6)[0]
+    tentativa = {"id_pedido": "PED-TEC", "acao": "enviar", "protocolo": pag["protocolo"], "arquivo": pag["arquivo"],
+                 "justificativa": "x", "resposta_rascunho": rascunho_enviar("Aline", pag), "pagamento": pag,
+                 "identificacao": None, "trava_acionada": False}
+    assert trava_final(tentativa, ferr)["acao"] == "escalar"
+
+
+# ---------------------------------------------------------------- resposta
+
+def test_validador_de_resposta():
+    pag = {"protocolo": "PAG-2026-000001", "data": date(2026, 5, 7), "valor": 2225.38,
+           "conta_destino": "001/1706/12631-5", "codigo_barras": None}
+    assert validar_resposta(rascunho_enviar("Camila Rocha", pag), pag) == []
+    assert "mostra mais que os 4 últimos dígitos da conta" in validar_resposta("Conta 12631-5.", pag)
+    assert any("linhas" in p for p in validar_resposta("a\nb\nc\nd\ne\nf", pag))
+    boleto = {**pag, "conta_destino": None, "codigo_barras": "27321216251602049680340661525918481134145421638"}
+    assert validar_resposta(rascunho_enviar("Camila", boleto), boleto) == []
+    assert validar_resposta("Código: 27321216251602049680340661525918481134145421638", boleto)
+
+
+# ---------------------------------------------------------------- base atrasada
+
+
+NOV_2026 = date(2026, 11, 10)  # data dos pedidos do case
+
+
+@pytest.mark.parametrize(
+    ("data_ref", "mes", "pedido_em", "avisa"),
+    [
+        (date(2026, 11, 2), None, None, True),  # depois do fim da base
+        (date(2026, 10, 29), None, None, True),  # dentro da folga de 3 dias
+        (date(2026, 10, 27), None, None, False),
+        (None, 10, NOV_2026, True),  # só o mês, e é o último mês da base
+        (None, 11, NOV_2026, True),  # mês posterior à base
+        (None, 9, NOV_2026, False),
+        (None, 12, NOV_2026, False),  # "dezembro" pedido em novembro é dezembro de 2025
+        (None, 10, None, False),  # sem a data do pedido não se sabe o ano
+        (None, None, NOV_2026, False),
+    ],
+)
+def test_aviso_de_atraso(data_ref, mes, pedido_em, avisa):
+    aviso = aviso_de_atraso({"pagamentos_ate": "2026-10-31"}, data_ref, mes, pedido_em)
+    assert (aviso is not None) == avisa
+    if avisa:
+        assert "31/10/2026" in aviso
+
+
+def test_aviso_de_atraso_na_virada_do_ano():
+    base_ate_janeiro = {"pagamentos_ate": "2027-01-31"}
+    # pedido de dezembro (feito em janeiro): dezembro de 2026 < janeiro de 2027, sem aviso
+    assert aviso_de_atraso(base_ate_janeiro, mes=12, pedido_em=date(2027, 1, 20)) is None
+    # comparar só o mês (12 >= 1) daria aviso: era o erro
+    assert aviso_de_atraso(base_ate_janeiro, mes=1, pedido_em=date(2027, 2, 3)) is not None
+    # base até dezembro, pedido de dezembro feito em janeiro: avisa
+    assert aviso_de_atraso({"pagamentos_ate": "2026-12-31"}, mes=12, pedido_em=date(2027, 1, 5)) is not None
+
+
+def test_aviso_de_atraso_sem_versao_da_base():
+    assert aviso_de_atraso({}, date(2026, 12, 1)) is None
+
+
+def test_saiu_ontem_escala_com_aviso_de_atraso(ferr):
+    ferr.info_base = {"pagamentos_ate": "2026-10-31"}
+    texto = "Preciso do comprovante da Litoral Comunicação S.A. que saiu ontem."
+    pedido = {"id_pedido": "PED-MKT", "data_hora": datetime(2026, 11, 10, 9, 0), **extrair(texto)}
+    d = decidir_por_regras(pedido, ferr)
+    assert d["acao"] == "escalar" and "pode ainda não ter chegado" in d["resposta_rascunho"]
+    sem_data = decidir(ferr, "PED-MKT", texto)  # sem a data do pedido não dá para afirmar nada
+    assert sem_data["acao"] == "escalar" and "pode ainda não ter chegado" not in sem_data["resposta_rascunho"]
