@@ -1,0 +1,12 @@
+# nada de dados, segredos ou ambiente local dentro da imagem
+data/
+saida/
+.env
+.env.*
+.venv/
+.git/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+tests/
+docs/

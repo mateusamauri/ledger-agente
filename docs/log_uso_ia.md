@@ -1,0 +1,144 @@
+# Log de uso de IA
+
+Registro de todo trecho relevante feito com ajuda de IA: o que foi pedido, o que saiu certo e o que eu precisei corrigir. Uma entrada por sessão ou por tarefa relevante, da mais antiga para a mais recente.
+
+## Modelo de entrada
+
+```markdown
+### AAAA-MM-DD — <título curto>
+- **Ferramenta/modelo:** <ex.: Claude Code (Opus)>
+- **Objetivo:** <o que eu queria resolver>
+- **Prompt resumido:** <o que pedi, em 1 a 3 linhas>
+- **Resultado:** <o que a IA entregou; arquivos criados/alterados>
+- **O que saiu certo:** <o que aproveitei sem mudar>
+- **Correções feitas por mim:** <o que estava errado ou incompleto e como corrigi; "nenhuma" se for o caso>
+- **Como validei:** <testes, scripts, conferência manual>
+```
+
+---
+
+## Entradas
+
+### 2026-12-13 — Esqueleto do projeto
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** criar a estrutura de pastas, configuração e documentação inicial, sem lógica.
+- **Prompt resumido:** ler o CLAUDE.md; criar pastas, pyproject.toml, .gitignore, .env.example, README provisório e este log; conferir a base em `data/base_candidato/` sem ler o conteúdo.
+- **Resultado:** estrutura `src/agente_comprovantes/` com módulos vazios, `scripts/`, `tests/`, `docs/`, `saida/`; arquivos de configuração. Base conferida: 100 XML, 50 TXT, 25 XLSX, 1 CSV + 1 JSON + 2.000 .eml de pedidos, 1 CSV de treino (bate com o CLAUDE.md).
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** <preencher>
+
+### 2026-12-14 — Leitores, padronização e base canônica
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** ler as 175 fontes de forma tolerante, padronizar campos, marcar a qualidade, deduplicar por protocolo e conferir os rodapés.
+- **Prompt resumido:** implementar `ingestao/` e `normalizacao.py` seguindo os "Fatos da base"; marcar em vez de descartar; corrigir só com evidência; a 2ª via prevalece; gerar `pagamentos.parquet` e `docs/qualidade_dados.md`; testes com casos montados à mão e um teste de integração com as metas.
+- **Resultado:** leitores `ingestao/{xml,txt,excel,comum}.py`, `normalizacao.py`, `cadastro.py`, `base.py`, `scripts/construir_base.py`; 75 testes passando e 2 falhas esperadas (xfail) documentadas. Foram lidos 149.997 registros; os pares de vias (500), as duplicatas (902/439), os registros sem protocolo (950), os fornecedores de fora do cadastro (1.265) e a folha (4) batem com o CLAUDE.md.
+- **Erros da IA corrigidos na própria sessão (antes da revisão):**
+  - os validadores do reparo de linha grudada estavam frouxos (aceitavam nome começando com "," e CNPJ cortado no meio), o que deixava 34 linhas sem reparo; foram apertados com base no cadastro (nenhum nome tem dígito);
+  - CNPJ com espaço interno ("/ 0001") quebrava 1 linha;
+  - o formatador de milhar do relatório trocava as vírgulas do texto;
+  - o teste do layout fixo mostrou que um CC completo era descartado quando só o espaço final tinha sido cortado.
+- **Divergências com o CLAUDE.md, levadas ao humano (não ajustadas):** 48/48 rodapés batendo (não 47); 147.206 protocolos únicos (não 147.202); CC vazio = 1.605 (não 2.069, sem explicação confirmada).
+  - A IA chegou a afirmar no relatório que "vazios + sem hífen = 2.069"; a conta não fechava depois de outro ajuste, e o texto foi trocado por "em aberto".
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` (unitários + integração na base real), `ruff check`, conferência das metas no relatório.
+
+### 2026-12-14 — Leitura e extração dos pedidos
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** ler CSV, Slack e e-mail num formato único e extrair por regras o fornecedor, a data, o mês, os valores, a forma, a folha e a referência relativa.
+- **Prompt resumido:** implementar `pedidos.py` com a área sempre vinda do cadastro; cobrir "do fornecedor X", datas ISO e "7 de maio", folha com mês de referência, valor aproximado separado do exato e "ontem" sem converter em data; medir a cobertura e listar os não lidos.
+- **Resultado:** `pedidos.py`, `scripts/extrair_pedidos.py` (gera `data/processado/pedidos.parquet` e `docs/extracao_pedidos.md`), `tests/test_pedidos.py` e `tests/test_integracao_pedidos.py`. As regras leem os 8.000 pedidos sem sobra de número, mês ou nome. Conferido contra o gabarito: nos 100 pedidos `enviar` do treino, nome, data, mês, valores e forma batem 100% com o pagamento apontado.
+- **Achado levado ao humano:** a heurística "a primeira palavra do nome existe no cadastro" não separa os erros de digitação dos inexistentes, porque todos os 445 nomes com erro de digitação erram justamente na primeira palavra. A semelhança da primeira palavra separa: erros de digitação ≥ 89 e inexistentes ≤ 75.
+  - **CORREÇÃO (conferência humana, sessão seguinte):** o "≤ 75" estava **errado**. A IA olhou só uma amostra de 30 nomes e não calculou o máximo. Com `fuzz.ratio` na primeira palavra, "Marujo" fica com 83,3 contra "Araujo" (15 pedidos). A margem real é de 83,3 (inexistente mais alto) a 88,9 (erro de digitação mais baixo). Remedido e confirmado pela IA na sessão seguinte.
+- **Erro da IA corrigido na sessão:** um caso de teste "fora dos modelos" foi lido pelas regras ("do Zé" virou fornecedor); o teste foi trocado.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest`; conferência contra os 100 `enviar` do treino (script ad hoc, não versionado).
+
+### 2026-12-14 — Ferramentas, política, avaliação e conjunto de robustez
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** criar as 4 ferramentas determinísticas, a política em código com a trava final, o rascunho de resposta com validador e a avaliação do decisor por regras.
+- **Prompt resumido:** `identificar_fornecedor` (nome exato → nome curto de especial → erro de digitação com duas faixas de corte), `buscar_pagamentos` (tolerância do valor aproximado pela precisão do texto; folha pelo mês), `consultar_solicitante`, `checar_permissao`; `politica.py` com a tabela do CLAUDE.md e a trava; `avaliar.py`; 60 pedidos reescritos.
+- **Correção do número da sessão anterior:** remedida a distribuição nos 811 nomes que não batem exato. Ela confirma a conferência humana: o erro de digitação mais baixo dá 88,9 e o inexistente mais alto dá 83,3 (Marujo ~ Araujo). Cortes adotados na primeira palavra: ≥ 88 com o nome inteiro ≥ 90 → alta; de 80 a 88 → baixa (escala); < 80 → nenhum. Resultado nos 8.000: 6.689 exatos, 79 nomes curtos, 432 erros de digitação com alta, 15 Marujo com baixa e 285 nenhum.
+- **Resultado:** treino original 200/200, sem nenhum envio indevido; protocolo e arquivo batem nos 100 `enviar`. Nenhuma decisão da tabela discordou do gabarito. Valor aproximado com ±R$ 50 → 1 candidato nos 500 pedidos.
+- **Conjunto de robustez:** `tests/dados/pedidos_reescritos.csv`, com **60 textos escritos pela IA** a partir de pedidos do treino (estratificados por motivo do gabarito), mantendo o gabarito do original. Antes de usar "e pouco", "semana do dia 10" e valores aproximados por extenso, a IA conferiu nos pagamentos reais que a informação continuava verdadeira e o pagamento continuava único. **Conferidos por mim:** <preencher>. O decisor por regras acerta 32/60 (53,3%), sem nenhum envio indevido. É a linha de base que o agente com IA precisa superar.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` (120 passando, 2 xfail já conhecidos), `scripts/avaliar.py` e `scripts/avaliar.py --reescritos`.
+
+### 2026-12-14 — Agente com IA (adaptadores, laço, rastros, avaliação)
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** criar o agente com tool use nativo (`llm/anthropic.py`, `llm/ollama.py`, `agente.py`), com a trava final de `politica.py`, rastros por pedido, cache de prompt, avaliação contra as regras e execução retomável dos 7.800.
+- **Prompt resumido:** o modelo recebe o texto original, o nome do solicitante e as ferramentas (incluindo `extrair_campos`) e encerra com `registrar_decisao`; o prompt de sistema traz a política e a ordem de checagem; o modelo não decide permissão; `temperature=0`, limite de 8 turnos e novas tentativas; falha vira escalar com "falha do agente", nunca as regras em silêncio; rastros em `saida/rastros.jsonl`; avaliar nos 200 + 60 contra as regras (e Sonnet, se der); parar antes dos 7.800.
+- **Conferido na documentação oficial (14/12/2026):**
+  - os modelos são `claude-haiku-5-5` (US$ 0,10 / 0,50 por milhão de tokens; leitura de cache US$ 0,01) e `claude-sonnet-5-5` (US$ 2 / 10; leitura de cache US$ 0,10);
+  - o SDK instalado (anthropic 2.20.0) envia a versão de API `2026-10-21`, que **recusa `temperature`** em todos os modelos, por isso o pedido de `temperature=0` não é atendível no Claude. A variação fica contida pelo esquema estrito das ferramentas (ação como enum) e pela trava; no Ollama, `temperature=0` é usado;
+  - `tool_choice` forçado não é usado (`auto` + instrução no prompt);
+  - o cache mínimo é de 512 tokens, e o prefixo fixo (ferramentas + sistema) passa disso.
+- **Decisões de desenho tomadas pela IA (para revisão):**
+  - `consultar_solicitante` e `checar_permissao` não recebem a área do modelo: a área vem sempre do cadastro do pedido em atendimento;
+  - `checar_permissao` e `registrar_decisao(enviar)` só aceitam pagamentos que a busca devolveu naquele pedido; o protocolo e o arquivo enviados vêm da base, nunca do texto do modelo;
+  - o modelo nunca vê a conta completa nem o código de barras, só `conta_final` (4 dígitos) e `boleto`;
+  - em pedir/escalar, uma resposta que cite protocolo ou viole o validador é trocada pelo texto padrão (a ação não muda) e o rastro marca `resposta_substituida`;
+  - foi acrescentado o filtro de período (`data_inicio`/`data_fim`) em `buscar_pagamentos`, para "semana do dia 10" ser filtrado por código e não por palpite do modelo;
+  - a falta de credencial interrompe a execução em vez de escalar todos os pedidos.
+- **Resultado:** código e 24 testes novos, com modelo falso e SDK simulado (sem rede). Eles cobrem a trava final valendo para a IA, o limite de turnos, a falha da API, um modelo que não registra a decisão, argumentos inválidos, o formato da requisição (sem temperature, cache no sistema, strict) e a retomada da execução.
+- **Pendente:** a avaliação real nos 260 não rodou porque falta a chave da API nesta máquina (não há `.env`). O Ollama também não está instalado, então `llm/ollama.py` não foi testado contra um servidor real.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest`, `ruff check`; ensaio de `scripts/avaliar.py --agente` até a chamada à API (parou na credencial, como esperado).
+
+### 2026-12-14 — Base incremental, quarentena, invariantes, versão, deriva e atualização automática
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** permitir que a base receba arquivos aos poucos com o mesmo resultado da montagem completa, sem servidor, banco externo, agendador nem monitor de pasta (só Python, Parquet e DuckDB).
+- **Prompt resumido:**
+  - manifesto por arquivo e cache por sha256;
+  - quarentena;
+  - invariantes que bloqueiam a publicação, com troca atômica;
+  - `conflito_entre_copias`;
+  - `versao.json` com `versao_base`, `atualizada_em` e `pagamentos_ate`;
+  - deriva em `execucoes.jsonl`;
+  - retomada por versão;
+  - aviso de "pode ainda não ter chegado";
+  - troca da base sem reiniciar;
+  - Docker;
+  - `docs/operacao.md`;
+  - testes sintéticos.
+- **Resultado:**
+  - código: `atualizacao.py` e `relatorio.py` (novos), `scripts/atualizar_base.py` (novo; `construir_base.py` virou `--do-zero`), mais mudanças em `base.py`, `ferramentas.py`, `politica.py`, `agente.py`, `resposta.py` e `rodar_agente.py`;
+  - entrega: `Dockerfile` com `docker/entrypoint.sh`, `docs/operacao.md`, `docs/arquitetura.md` e a seção do README;
+  - os METAS fixos saíram do código e o retrato desta base foi para `tests/test_integracao.py`; os 2 xfail antigos viraram asserções (48/48 rodapés, 147.206 protocolos únicos).
+- **Conferências:**
+  - `pagamentos.parquet` e `registros.parquet` antes e depois: **diferença zero** (mesmo esquema, mesma tabela, 148.156 e 149.997 linhas);
+  - montagem completa: 87 s; reconstrução a partir do cache: 62 s; atualização sem mudança: 0,7 s (cerca de 2 s com a partida do Python);
+  - decisor por regras: 200/200 no treino e 32/60 nos reescritos, como antes.
+- **Achado sobre a deduplicação ("verifique o que a dedup faz hoje"):** antes, qualquer cópia com campo diferente recebia `copias_divergentes`, **inclusive a 1ª via contra a 2ª**. Era um falso conflito possível, porque a 2ª via pode legitimamente corrigir a 1ª. Agora só cópias da mesma via que discordam viram `conflito_entre_copias`; a diferença entre vias vira observação ("vale a 2ª via"). Nesta base nenhum caso cai em conflito, por isso a saída não mudou.
+- **Decisões tomadas pela IA (para revisão):**
+  - a quarentena também recebe o arquivo que tem registros mas **nenhum protocolo válido** (texto qualquer lido como linhas);
+  - em arquivo idêntico com outro nome, o canônico é o primeiro na ordem dos caminhos;
+  - a chave do cache inclui um hash do código dos leitores, e a decisão de "sem mudança" inclui um hash do código da base, para que uma correção no código nunca reaproveite resultado velho;
+  - a folga do aviso de atraso é de 3 dias antes de `pagamentos_ate`;
+  - `consultar_solicitante` passou a buscar a área no cadastro **atual**, para a permissão seguir o cadastro novo sem reiniciar;
+  - outra atualização em curso devolve o código 1 (alerta), não o 2;
+  - o comando `chat` do Docker ainda só avisa que não está implementado.
+- **Erros da IA corrigidos na sessão:**
+  - um arquivo antes marcado como duplicado podia reaproveitar o veredito velho ao virar canônico (foi achado na revisão do próprio código e corrigido);
+  - rodar o script a partir dos testes sobrescreveria `docs/qualidade_dados.md`; agora só a pasta de saída padrão copia o relatório para `docs/`;
+  - um teste supunha que o arquivo original seria o canônico, mas "lote (cópia).txt" vem antes de "lote.txt" na ordenação; o teste foi corrigido, não o código.
+- **Não testado:** a imagem Docker não foi construída (Docker não está instalado nesta máquina).
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` completo, com a base real (177 passando, nenhum xfail), `ruff check`, comparação dos parquets com a cópia de antes da fase, `scripts/avaliar.py` e `--reescritos`.
+
+### 2026-12-14 — Ambiente após a renomeação, nome Ledger e repositório git
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** conferir o ambiente depois que a pasta mudou de `AgenteFinanceiro` para `LedgerAgenteFinanceiro`, aplicar os ajustes que faltavam e criar o repositório git com commits por área.
+- **Resultado:**
+  - **Ambiente:** o `.venv` tinha quebrado. `python -m pytest` ainda funcionava, mas `pytest.exe` e `ruff.exe` apontavam para a pasta antiga. O `uv` não está instalado nesta máquina, então o `.venv` foi recriado com `python -m venv` + `pip install -e . pytest ruff`. O README ganhou uma nota com essa alternativa.
+  - **Ajustes conferidos antes de mexer:** já estavam aplicados o `.gitignore` com `saida/divergencias.csv` e `saida/fila_humana.csv`, o aviso de atraso comparando (ano, mês) com o teste da virada de ano, e o aviso de Docker não testado no README e em `docs/operacao.md`. Não foram refeitos.
+  - **Nome Ledger:** entrou no título do README ("Ledger — agente de comprovantes"), em `docs/arquitetura.md` e em `docs/operacao.md`. O pacote `agente_comprovantes` e as pastas não mudaram.
+  - **Git:** repositório próprio na pasta do projeto (branch `main`). Antes disso, a pasta só aparecia dentro de um repositório da pasta do usuário. A lista de arquivos foi conferida e aprovada antes do primeiro commit: nada de `data/`, `.env`, `.venv`, `.parquet`, rastros, divergências, fila humana nem `saida/avaliacao`, e nenhuma chave no conteúdo (os e-mails dos testes são fictícios). Foram 4 commits, um por área: base de dados; ferramentas e política; agente; operação e documentação.
+- **Decisões tomadas por mim:** `tests/dados/pedidos_reescritos.csv` (60 pedidos reescritos, derivados da base) entra no git porque os testes dependem dele. `.gitignore` e `pyproject.toml` vão no primeiro commit.
+- **Não feito:** `ruff format --check` acusa 19 arquivos fora do formato. O projeto só exige `ruff check`, então nada foi reformatado.
+- **Como validei:** `pytest` completo com a base real (181 passando), `ruff check` limpo, `git add --dry-run` revisado antes do commit.

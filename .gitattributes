@@ -1,0 +1,2 @@
+# o entrypoint roda no Linux do contêiner: sempre LF, mesmo com checkout no Windows
+*.sh text eol=lf
