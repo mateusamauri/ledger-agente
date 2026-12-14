@@ -1,6 +1,6 @@
 """Ledger em modo conversa: o núcleo do chat, sem nada de interface.
 
-Fica separado da tela (scripts/chat.py) para ser testável sem Streamlit e sem chave de API.
+Fica separado da API (api.py) e da página para ser testável sem servidor e sem chave de API.
 
 O chat NÃO tem política própria. Cada volta chama a mesma decisão do modo em lote,
 `politica.decidir_por_regras` ou `agente.decidir_com_agente`, com a mesma trava final.

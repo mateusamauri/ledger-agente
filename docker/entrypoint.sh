@@ -11,8 +11,8 @@ case "$comando" in
     : "${ANTHROPIC_API_KEY:?defina ANTHROPIC_API_KEY (-e ANTHROPIC_API_KEY)}"
     exec python scripts/rodar_agente.py --modelo "${MODELO:-claude-haiku-5-5}" "$@" ;;
   chat)
-    # sem ANTHROPIC_API_KEY o chat usa o motor de regras; a chave fica só no contêiner
-    exec streamlit run scripts/chat.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true ;;
+    # a API e a página do chat; sem ANTHROPIC_API_KEY usa o motor de regras; a chave fica só no contêiner
+    exec python scripts/servidor.py --host 0.0.0.0 --port 8000 ;;
   *)
     echo "uso: atualizar [pasta] | lote [--paralelo N] | chat" >&2
     exit 64 ;;

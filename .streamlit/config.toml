@@ -1,9 +1,0 @@
-# Configuração do chat (streamlit run scripts/chat.py)
-[client]
-toolbarMode = "minimal"   # sem o botão "Deploy" do Streamlit
-
-[browser]
-gatherUsageStats = false  # não envia estatísticas de uso ao Streamlit
-
-[server]
-maxUploadSize = 1         # o chat não recebe arquivos

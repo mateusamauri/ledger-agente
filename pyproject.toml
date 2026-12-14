@@ -15,10 +15,11 @@ dependencies = [
 
 [project.optional-dependencies]
 local = ["ollama"]
-demo = ["streamlit"]
+api = ["fastapi", "uvicorn"]  # a API e a página do chat
 
 [dependency-groups]
 dev = [
+    "httpx",  # o TestClient da FastAPI
     "pytest",
     "ruff",
 ]

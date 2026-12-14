@@ -64,13 +64,18 @@ O "Último resultado" da tarefa mostra o código de saída (0, 1 ou 2); um alert
 ### Na chegada do arquivo (nuvem ou Airflow)
 Num ambiente de nuvem, o gatilho natural é o evento de "objeto criado" do bucket onde o banco ou o ERP deposita os arquivos (S3 Event Notification, GCS Pub/Sub, Azure Event Grid). Esse evento chama uma função ou um job de contêiner que roda `atualizar` sobre o bucket montado ou copiado. Como a atualização é idempotente e tem trava, vários eventos em sequência (lote de 20 arquivos chegando de uma vez) não fazem mal: o primeiro publica, e os seguintes ou encontram a trava (código 1) ou não acham mudança (código 0). Uma alternativa melhor é agrupar os eventos por alguns minutos (debounce) antes de chamar. No Airflow, um `FileSensor` ou um sensor de bucket seguido de um `BashOperator`/`DockerOperator` com `atualizar` faz o mesmo papel, e o código de saída 2 deve falhar a task para disparar o alerta do DAG.
 
-## Chat
+## Chat (API e página)
 
 ```bash
-streamlit run scripts/chat.py                       # base em data/processado, saídas em saida/
-docker run --rm -p 8501:8501 -v /dados:/app/data -v /saidas:/app/saida agente-comprovantes chat   # não testado
+python scripts/servidor.py                          # http://127.0.0.1:8000; base em data/processado, saídas em saida/
+python scripts/servidor.py --host 0.0.0.0           # aceitar conexões de outras máquinas (atrás de um proxy com HTTPS)
+docker run --rm -p 8000:8000 -v /dados:/app/data -v /saidas:/app/saida agente-comprovantes chat   # não testado
 ```
-As variáveis `PASTA_PROCESSADO`, `CADASTRO` e `PASTA_SAIDA` trocam as pastas.
+As variáveis `PASTA_PROCESSADO`, `CADASTRO` e `PASTA_SAIDA` trocam as pastas. `LEDGER_VISAO_FINANCEIRO=1` liga o "Como decidi" (só numa instância do financeiro). `LEDGER_MOTOR` escolhe o motor de quem pede (`regras`, o padrão, `ollama` ou `claude`); se ele estiver indisponível, o servidor usa o de regras e registra um aviso no log (`ledger.api`), que vale monitorar.
+
+- `GET /health` serve para o balanceador ou o orquestrador saber se a instância está de pé.
+- Sessões ficam em memória: reiniciar o servidor pede um novo login. Com mais de uma instância, elas precisariam de um armazenamento compartilhado (ou de afinidade de sessão no balanceador).
+- Em produção, o servidor fica atrás de um proxy com HTTPS; aí o cookie de sessão deve ganhar `Secure`.
 
 O que monitorar:
 - `saida/fila_humana.csv`: é a fila do financeiro enquanto não houver integração com a ferramenta de chamados;
@@ -83,7 +88,7 @@ Os dois trazem o texto dos pedidos e ficam fora do git.
 | Ponto | Hoje no case | Em produção |
 |---|---|---|
 | Chegada dos pagamentos | pasta local (`ENTRADA_PAGAMENTOS`) | arquivos de retorno do banco (CNAB/extrato) ou exportação do ERP depositados num bucket ou SFTP; a pasta passa a ser essa área de pouso, somente leitura para o agente |
-| Identidade do solicitante | e-mail ou id do Slack conferido no cadastro (`centros_de_custo.xlsx`); no chat, a pessoa escolhida na lista do cadastro (simula o login) | login único (SSO/OIDC) da empresa; a área vem do diretório de RH (SCIM), não de uma planilha |
+| Identidade do solicitante | e-mail ou id do Slack conferido no cadastro (`centros_de_custo.xlsx`); no chat, a pessoa escolhida na lista do cadastro (`POST /api/entrar`, simula o login) | login único (SSO/OIDC) da empresa; a área vem do diretório de RH (SCIM), não de uma planilha |
 | Fila do financeiro | `escalar` fica em `saida/predicoes.csv` | criar o chamado na fila do financeiro (Jira Service Management, ServiceNow etc.) com a justificativa e o rastro |
 | Chave da API | `.env` local ou variável de ambiente no contêiner | cofre de segredos (AWS Secrets Manager, Azure Key Vault, Vault), injetado como variável de ambiente no início do job; nunca no código nem na imagem |
 | Comprovante enviado | protocolo e arquivo na predição | anexar o PDF do comprovante do sistema do banco, com registro de quem recebeu o quê |

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ledger — comprovantes de pagamento</title>
+  <link rel="icon" href="/static/icone.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/estilo.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <img src="/static/icone.svg" alt="" width="36" height="36">
+      <div>
+        <h1>Ledger</h1>
+        <p>Comprovantes de pagamento</p>
+      </div>
+    </div>
+    <button id="abrir-ajustes" class="so-celular botao-icone" type="button" aria-expanded="false"
+            aria-controls="ajustes" aria-label="Ajustes">☰</button>
+    <div id="ajustes" class="ajustes">
+      <label>Entrar como
+        <select id="pessoa"></select>
+      </label>
+      <label id="caixa-motor" hidden>Motor
+        <select id="motor"></select>
+      </label>
+      <label id="caixa-visao" class="interruptor" hidden>
+        <input type="checkbox" id="visao">
+        <span>Como decidi <small>(visão do financeiro)</small></span>
+      </label>
+      <button id="nova" class="botao-secundario" type="button">Nova conversa</button>
+    </div>
+  </header>
+
+  <p id="aviso-motores" class="aviso-motores" hidden></p>
+
+  <main id="conversa" class="conversa" aria-live="polite">
+    <section id="boas-vindas" class="boas-vindas">
+      <h2>Olá<span id="nome-boas-vindas"></span>!</h2>
+      <p>Peça um comprovante de pagamento. O Ledger envia na hora, pergunta o que falta ou
+        encaminha ao financeiro.</p>
+      <p class="dica">Ajuda dizer o fornecedor, a data e o valor do pagamento.</p>
+    </section>
+  </main>
+
+  <footer class="rodape">
+    <form id="formulario" class="formulario" autocomplete="off">
+      <textarea id="texto" rows="1" maxlength="1000"
+                placeholder="Ex.: preciso do comprovante do pagamento de 25/11 da …"
+                aria-label="Mensagem"></textarea>
+      <button id="enviar" class="botao-enviar" type="submit" aria-label="Enviar">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M3 20l18-8L3 4v6l12 2-12 2z" fill="currentColor"/>
+        </svg>
+      </button>
+    </form>
+    <div class="linha-status">
+      <span id="status-base" class="status-base"></span>
+      <span id="contador" class="contador">0/1000</span>
+    </div>
+  </footer>
+</body>
+</html>

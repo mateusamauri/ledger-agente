@@ -79,7 +79,7 @@ Como a regra é garantida:
 - **Um gerador para todo escalar.** `politica.resposta_de_escalar` atende regras, IA, trava, falha e o limite do chat. No agente, o texto de escalar do modelo é **sempre** descartado e fica só no rastro, porque um texto livre depende do que o modelo viu.
 - **`pedir_informacao` não diz quantos pagamentos existem.** A contagem incluiria os que a pessoa não pode ver; a alternativa de contar só os permitidos ficaria estranha quando há 1 permitido e outros não, e o texto diria "1 pagamento" e ainda perguntaria qual.
 - **Validador.** `resposta.validar_sem_detalhes` barra protocolo, valor, data (exceto a de `pagamentos_ate`), centro de custo e contagem de pagamentos no texto de pedir e de escalar. O prompt do agente tem os mesmos limites.
-- **No chat, o "Como decidi" é visão interna.** Ele fica atrás de um interruptor do financeiro, desligado por padrão. O interruptor só existe se o servidor for iniciado com `LEDGER_VISAO_FINANCEIRO=1`: quem decide é quem inicia o servidor, não quem usa o chat. Sem a variável, a tela não tem o interruptor nem o "Como decidi" (há teste).
+- **No chat, o "Como decidi" é visão interna.** Ele só sai da API se o servidor for iniciado com `LEDGER_VISAO_FINANCEIRO=1`: quem decide é quem inicia o servidor, não quem usa o chat. Sem a variável, a API não devolve o "Como decidi", a justificativa interna, o arquivo de origem nem o motor usado, e a página não mostra o interruptor nem o seletor de motor. Há teste que confere que nenhuma resposta da API traz protocolo, valor ou CC do pagamento de outra área. Com a variável, a página ainda começa com o interruptor desligado.
   - **Em produção,** essa visão viria do perfil no login (SSO), concedida só ao time financeiro.
   - **Na demo,** a variável faz esse papel.
 
@@ -87,10 +87,14 @@ Como a regra é garantida:
 
 A justificativa interna, a fila humana e os rastros continuam detalhados.
 
-## Modo conversa (chat)
+## Modo conversa (chat) e a API como porta de entrada
 
 ```
-tela (scripts/chat.py, Streamlit) ── só desenha
+página do chat        portal interno        bot do Slack       ← clientes (só a página existe hoje)
+ (static/, JS puro)          │                    │
+        └────────────────────┼────────────────────┘
+                             ▼  HTTP + sessão
+api.py (FastAPI): sessão e identidade no servidor, o que cada perfil vê, proteções da web
         │
         ▼
 chat.py: identidade do login, voltas, registro, o que vai à tela
@@ -102,6 +106,8 @@ politica.decidir_por_regras  ou  agente.decidir_com_agente  ──► politica.t
 rastros_chat.jsonl (toda decisão)    fila_humana.csv (escalados, com motivo e rastro)
 ```
 
+- **A API é a porta de entrada.** Todo canal novo chama a mesma API e herda a mesma decisão, a mesma trava, o mesmo sigilo e o mesmo registro. Um portal interno ou um bot de Slack não precisariam de regra própria: só traduziriam a mensagem e a identidade do canal para a API. A API não tem regra de política: ela cuida da sessão, de quem é a pessoa e do que cada perfil pode ver.
+- **Motor do servidor.** Quem pede não escolhe o motor: vale `LEDGER_MOTOR` (padrão `regras`). Se ele estiver indisponível (sem chave, Ollama fora do ar, cliente que não inicia), a API usa o de regras e registra o motivo no log do servidor, sem mostrar nada técnico na tela. O campo `motor` do navegador só é aceito na visão do financeiro (há teste dos dois casos).
 - **Mesmo núcleo.** O chat monta o pedido no mesmo formato do lote e chama a mesma função de decisão. A trava final é a mesma, e não há regra de política nova. A única regra própria da conversa é o limite de voltas: no máximo 3 decisões por pedido; se a 3ª ainda for `pedir_informacao`, o pedido é escalado.
 - **Voltas.** A resposta da pessoa entra como "Complemento: …" depois do pedido original. As duas partes são decididas juntas, como um pedido só, sem memória escondida entre as voltas.
 - **"Como decidi".** É a visão interna do financeiro: só com `LEDGER_VISAO_FINANCEIRO=1` no servidor, e desligada por padrão (ver "Sigilo da resposta"). Vem do rastro, e cada motor o preenche de um jeito:
@@ -111,19 +117,26 @@ rastros_chat.jsonl (toda decisão)    fila_humana.csv (escalados, com motivo e r
 
 ### Identidade: ganho de segurança em relação ao e-mail e ao Slack
 Nos canais do case, a identidade sai de quem enviou a mensagem: o remetente do e-mail ou o usuário do Slack. Isso depende de o canal não ser forjado, e a assinatura do e-mail ainda traz uma área escrita à mão. No chat:
-- quem pede é quem **fez login** (SSO na produção; na demo, a escolha na lista do cadastro);
+- quem pede é quem **fez login** (SSO na produção; na demo, `POST /api/entrar` com uma pessoa da lista do cadastro);
+- a sessão é um cookie com um identificador aleatório (HttpOnly, SameSite=Strict). Quem entrou e as conversas ficam no servidor; o navegador nunca diz quem é. Um campo `email` ou `area` no corpo da requisição é ignorado (há teste: Bia mandando `area: "Tech"` continua sendo Bia, de Marketing);
+- uma conversa só pode ser continuada pela sessão que a abriu; a de outra sessão responde "não encontrada";
 - só o e-mail do login vai para o pedido;
 - nome e área são procurados no cadastro **vigente** a cada volta. Texto como "sou da área de Tech" não muda nada (há teste para isso);
 - se a pessoa sair do cadastro com o chat aberto, a próxima decisão já a trata como fora do cadastro e escala.
 
-### Segurança da tela
+### Segurança da página e da API
 - O texto do usuário é dado, não instrução. Isso já está no prompt de sistema, e o pedido vai entre `<pedido>…</pedido>`.
-- Cada mensagem tem no máximo 1.000 caracteres, conferidos na tela e de novo no núcleo.
+- Todo texto entra na página por `textContent`, nunca como HTML: um pedido com `<script>` aparece como texto. Um teste confere que o JavaScript não usa nenhuma API que interpreta HTML.
+- A CSP (`Content-Security-Policy`) só aceita arquivos da própria origem e nenhum script inline. Se algum HTML escapasse, ele não rodaria.
+- Sem CORS: a API não manda `Access-Control-Allow-Origin`, então outro site não lê as respostas com a sessão de quem está logado. O cookie `SameSite=Strict` impede que outro site o envie.
+- Cada mensagem tem no máximo 1.000 caracteres, conferidos na API (e no núcleo), não só na página.
 - Nenhuma conta completa ou código de barras chega à tela:
   - o cartão mostra só o final da conta;
   - o "Como decidi" usa o mesmo resumo de pagamento que o modelo vê, sem conta nem código de barras;
   - uma última máscara troca qualquer sequência de 20 ou mais dígitos por "[número oculto]".
-- A chave de API fica só no servidor (variável de ambiente ou `.env`). O Streamlit roda o Python no servidor, e o navegador só recebe a tela desenhada.
+- A chave de API fica só no servidor (variável de ambiente ou `.env`). A página só fala com a API do Ledger; o modelo é chamado pelo servidor.
+- `/api/base` devolve só o que é público (versão e datas); o caminho do cadastro no servidor não sai.
+- Sessões e conversas ficam em memória: reiniciar o servidor desfaz as sessões abertas. Em produção, com mais de uma instância, elas iriam para um armazenamento compartilhado (Redis, por exemplo).
 
 ### Base de demonstração
 `demo.py` monta uma base sintética: 3 pessoas, 4 fornecedores e 5 pagamentos inventados, com CNPJs na faixa 99.9xx e e-mails `@demo.example`. Ela passa pelo mesmo `atualizar` da base real e serve para os testes do chat, para as capturas de tela e para o `scripts/demo_dado_novo.py`.

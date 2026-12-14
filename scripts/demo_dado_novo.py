@@ -86,12 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     print("\n=== Abra o chat nesta base (se ainda não estiver aberto) ===")
     print(
         f'PowerShell: $env:PASTA_PROCESSADO="{c["processado"]}"; $env:PASTA_SAIDA="{c["saida"]}"; '
-        "streamlit run scripts/chat.py"
+        "python scripts/servidor.py"
     )
     print(
         f'bash:       PASTA_PROCESSADO="{c["processado"]}" PASTA_SAIDA="{c["saida"]}" '
-        "streamlit run scripts/chat.py"
+        "python scripts/servidor.py"
     )
+    print("e abra http://127.0.0.1:8000")
     pessoa = next(s for s in demo.SOLICITANTES if s[2] == "Marketing")
     print(f"\nEntre como: {pessoa[0]} · {pessoa[2]}")
     print("Cole no chat:")

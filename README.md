@@ -46,46 +46,76 @@ uv run pytest
 ## Chat: pedir o comprovante e receber na hora
 Em vez de pedidos espalhados por e-mail e Slack, a pessoa pede no chat e o Ledger decide na hora: envia, pergunta o que falta ou encaminha ao financeiro. O chat chama **a mesma decisão do modo em lote, com a mesma trava final**. Ele não tem regra de política própria.
 
+O chat tem duas partes:
+- **a API** (FastAPI, `src/agente_comprovantes/api.py`): é a porta de entrada do Ledger. A página é um cliente dela; um portal interno ou um bot de Slack chamariam a mesma API;
+- **a página** (`src/agente_comprovantes/static/`): HTML, CSS e JavaScript puro, sem build. É servida pela própria API.
+
 ```bash
-uv sync --extra demo                       # ou: .venv/Scripts/python -m pip install -e ".[demo]"
-uv run streamlit run scripts/chat.py       # abre em http://localhost:8501, sobre a base em data/processado
+uv sync --extra api                        # ou: .venv/Scripts/python -m pip install -e ".[api]"
+uv run python scripts/servidor.py          # abre em http://127.0.0.1:8000, sobre a base em data/processado
+# o mesmo, direto pelo uvicorn:
+uv run uvicorn agente_comprovantes.api:criar_app_do_ambiente --factory
 ```
 Com Docker (a imagem não foi testada nesta máquina, ver o aviso abaixo):
 ```bash
-docker run --rm -p 8501:8501 -v "$PWD/data:/app/data" -v "$PWD/saida:/app/saida" agente-comprovantes chat
+docker run --rm -p 8000:8000 -v "$PWD/data:/app/data" -v "$PWD/saida:/app/saida" agente-comprovantes chat
 ```
 
-- **Quem é você:** escolha a pessoa na barra lateral. Isso simula o login (SSO) de produção. A identidade vem do login e a área vem sempre do cadastro, nunca do texto nem de assinatura de e-mail (ver `docs/arquitetura.md`).
-- **Motor:** a barra lateral oferece três motores:
-  - *Regras* não usa IA e funciona sem chave e sem internet. É o padrão sem `ANTHROPIC_API_KEY`.
-  - *Local (Ollama)* usa o adaptador existente. Se o Ollama não estiver no ar, aparece um aviso.
-  - *Claude* só fica habilitado se houver chave no servidor.
-- **Como decidi:** é a visão do financeiro, ligada por um interruptor na barra lateral (desligado por padrão). Embaixo de cada resposta mostra:
+**Endpoints**
+
+| Método e caminho | Para quê |
+|---|---|
+| `GET /health` | saúde (a base abriu?) |
+| `GET /api/base` | versão da base, `atualizada_em`, `pagamentos_ate` e o texto do rodapé |
+| `GET /api/solicitantes` | quem pode entrar (só na demo do login) |
+| `POST /api/entrar` `{email}` / `POST /api/sair` | login da demo (em produção, o SSO) |
+| `GET /api/sessao` | quem entrou, se há visão do financeiro e, só nela, os motores disponíveis |
+| `POST /api/conversas` | inicia uma conversa |
+| `POST /api/conversas/{id}/mensagens` `{texto}` | uma volta: a decisão e o texto da resposta (`motor` só é aceito na visão do financeiro) |
+
+- **Quem é você:** no topo, "Entrar como" simula o login (SSO) de produção. A sessão é um cookie com um identificador aleatório (HttpOnly, SameSite=Strict); quem entrou fica **no servidor**. O corpo da requisição só traz o texto: um campo `email` ou `area` enviado pelo navegador é ignorado. A área vem sempre do cadastro (ver `docs/arquitetura.md`).
+- **Motor:** quem pede não vê nem escolhe o motor. Vale o motor do servidor, definido em `LEDGER_MOTOR`:
+  - `regras` (padrão) não usa IA e funciona sem chave e sem internet;
+  - `ollama` usa o modelo local pelo adaptador existente;
+  - `claude` precisa de `ANTHROPIC_API_KEY` no servidor.
+
+  Se o motor configurado estiver indisponível, o Ledger usa o de regras e registra o motivo no log do servidor; a tela não mostra nada técnico. A API ignora o campo `motor` vindo do navegador. Só na visão do financeiro a página mostra o seletor de motor e a linha com os que estão fora do ar, e só então a API aceita a escolha.
+- **Cartão do comprovante:** no envio, o balão traz só a saudação e "Segue o comprovante do pagamento a …"; data, valor, final da conta e protocolo ficam no cartão, sem repetir. A API devolve o texto completo da política (o mesmo do `predicoes.csv`); muda só a apresentação na página.
+- **Como decidi:** é a visão do financeiro. Embaixo de cada resposta, recolhível, mostra:
   - as ferramentas chamadas, em ordem, com argumentos e resultado;
   - se a trava final agiu;
   - o motor, o tempo e o custo.
 
-  Quem pede não vê essa seção, porque ela mostra o que a busca encontrou, inclusive pagamentos de outras áreas. O interruptor só existe se o servidor for iniciado com `LEDGER_VISAO_FINANCEIRO=1`. Sem a variável, não há interruptor nem "Como decidi", e quem usa o chat não consegue ligá-los.
+  Quem pede não vê essa seção, porque ela mostra o que a busca encontrou, inclusive pagamentos de outras áreas. Ela só existe se o servidor for iniciado com `LEDGER_VISAO_FINANCEIRO=1`. Sem a variável, **a API nem devolve** o "Como decidi" (nem a justificativa interna nem o motor usado), e a página não mostra o interruptor nem o seletor de motor.
 
   Em produção, essa visão viria do perfil no login (SSO), só para o time financeiro; a variável é a versão da demo. Para abrir o chat com a visão ligada na demonstração:
   ```powershell
-  $env:LEDGER_VISAO_FINANCEIRO="1"; uv run streamlit run scripts/chat.py
+  $env:LEDGER_VISAO_FINANCEIRO="1"; uv run python scripts/servidor.py
   ```
   ```bash
-  LEDGER_VISAO_FINANCEIRO=1 uv run streamlit run scripts/chat.py
+  LEDGER_VISAO_FINANCEIRO=1 uv run python scripts/servidor.py
   ```
 - **Sigilo da resposta:** o texto ao solicitante só depende do pedido e de regras públicas, nunca do que a busca encontrou. Um pagamento de outra área e um pagamento inexistente recebem exatamente o mesmo texto (ver `docs/arquitetura.md`).
+- **Segurança da página:**
+  - todo texto (da pessoa e do Ledger) entra na página por `textContent`, nunca como HTML: é a proteção contra XSS (há teste);
+  - a CSP só aceita arquivos da própria origem, sem script inline;
+  - não há CORS: outro site não consegue chamar a API pelo navegador de quem está logado;
+  - o limite de 1.000 caracteres é validado na API, não só na página;
+  - a chave de API fica só no servidor;
+  - nenhuma conta completa nem código de barras sai da API.
 - **Conversa:** quando o Ledger pergunta, a resposta da pessoa se junta ao pedido original e ele decide de novo. São no máximo 3 voltas; depois disso, o pedido é escalado.
 - **Registros (fora do git):**
   - cada decisão vai para `saida/rastros_chat.jsonl`;
   - cada escalado vai para `saida/fila_humana.csv`, com o motivo e o rastro.
-- **Base sempre em dia:** o rodapé mostra "base atualizada em … · pagamentos até …". Se a base mudar com o chat aberto, a próxima pergunta já usa a versão nova.
+- **Base sempre em dia:** o rodapé mostra "base atualizada em … · pagamentos até …" e se atualiza sozinho a cada 30 s. Se a base mudar com o servidor no ar, a próxima pergunta já usa a versão nova.
 
 As telas abaixo usam a **base sintética de demonstração** (pessoas, fornecedores e pagamentos inventados):
 
-| Envio (pagamento que chegou hoje), com a visão do financeiro ligada | Pergunta e resposta | Escalado (outra área): o mesmo texto de um pagamento inexistente |
-|---|---|---|
-| ![Envio](docs/img/chat_envio.png) | ![Pergunta e resposta](docs/img/chat_pergunta.png) | ![Escalado](docs/img/chat_escalar.png) |
+| Envio, com a visão do financeiro ligada | Pergunta e resposta |
+|---|---|
+| ![Envio](docs/img/chat_envio.png) | ![Pergunta e resposta](docs/img/chat_pergunta.png) |
+| **Escalado (outra área): o mesmo texto de um pagamento inexistente** | **No celular** |
+| ![Escalado](docs/img/chat_escalar.png) | ![Celular](docs/img/chat_celular.png) |
 
 ### Demonstração de dado novo (para a banca)
 ```bash
@@ -95,9 +125,9 @@ O script faz, em ordem:
 1. monta a base sintética numa pasta temporária (só na primeira vez);
 2. grava um arquivo com um pagamento de **hoje**;
 3. roda `atualizar_base.py` sobre essa pasta;
-4. imprime o comando para abrir o chat nessa base, quem escolher e a frase para colar.
+4. imprime o comando para subir o servidor nessa base, quem escolher e a frase para colar.
 
-Ele nunca toca em `data/` nem em `saida/`. Rodar de novo com o chat aberto mostra a troca de base sem reiniciar.
+Ele nunca toca em `data/` nem em `saida/`. Rodar de novo com o servidor no ar mostra a troca de base sem reiniciar.
 
 ## Chegaram dados novos? Faça assim
 1. Copie os arquivos novos para a pasta de entrada (`data/base_candidato/comprovantes/`, ou a pasta em `ENTRADA_PAGAMENTOS`). Não precisa apagar nem renomear os antigos.
@@ -119,8 +149,9 @@ O agente em execução percebe a base nova sozinho, sem reiniciar. Agendamento, 
 
 ## Estrutura
 ```
-src/agente_comprovantes/   código do agente (ingestão, normalização, base, ferramentas, política, LLM, chat, demo)
-scripts/                   pontos de entrada (inclui chat.py, a tela do chat em Streamlit)
+src/agente_comprovantes/   código do agente (ingestão, normalização, base, ferramentas, política, LLM, chat, API, demo)
+  static/                  a página do chat (HTML, CSS e JavaScript puro, servida pela API)
+scripts/                   pontos de entrada (inclui servidor.py, que sobe a API e a página)
 tests/                     testes (pytest)
 docs/                      arquitetura, operação, qualidade dos dados, log de uso de IA, custo
 Dockerfile                 comandos atualizar | lote | chat (dados por volume, chave por variável)

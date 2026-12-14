@@ -7,7 +7,6 @@ Usa a base sintética de demonstração (agente_comprovantes/demo.py), publicada
 import csv
 import json
 from datetime import date, datetime
-from pathlib import Path
 
 import pytest
 
@@ -17,7 +16,6 @@ from agente_comprovantes.llm import Chamada, Turno, Uso
 from agente_comprovantes.llm.anthropic import custo
 from agente_comprovantes.resposta import rascunho_enviar
 
-RAIZ = Path(__file__).resolve().parents[1]
 BIA = "bia.teixeira@demo.example"  # Marketing
 BRISA, CUME = "99.901.001/0001-00", "99.901.002/0001-00"
 AGORA = datetime(2026, 12, 14, 10, 0)
@@ -280,60 +278,6 @@ def test_base_nova_com_o_chat_aberto_vale_na_proxima_pergunta(base, regras):
     d = chat.atender(chat.Conversa(BIA), pedido, ferr, regras)  # mesmo objeto, sem reiniciar
     assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-990001"
     assert "pagamentos até 14/12/2026" in chat.rodape(ferr.info_base)
-
-
-# ---------------------------------------------------------------- a tela (Streamlit), sem navegador
-
-
-def _abrir_tela(caminhos, monkeypatch, visao_financeiro=False):
-    testing = pytest.importorskip("streamlit.testing.v1")
-    if visao_financeiro:
-        monkeypatch.setenv("LEDGER_VISAO_FINANCEIRO", "1")
-    else:
-        monkeypatch.delenv("LEDGER_VISAO_FINANCEIRO", raising=False)
-    monkeypatch.setenv("PASTA_PROCESSADO", str(caminhos["processado"]))
-    monkeypatch.setenv("PASTA_SAIDA", str(caminhos["saida"]))
-    app = testing.AppTest.from_file(str(RAIZ / "scripts" / "chat.py"), default_timeout=60)
-    app.run()
-    assert not app.exception
-    assert "Bia Teixeira" in app.sidebar.selectbox[0].value["nome"]
-    # motor de regras mesmo que haja chave no .env
-    app.sidebar.radio[0].set_value(chat.Motor(chat.REGRAS, "Regras (sem IA)", True))
-    return app
-
-
-def test_tela_do_chat_envia_com_cartao(base, monkeypatch):
-    caminhos, _ = base
-    app = _abrir_tela(caminhos, monkeypatch)
-    app.chat_input[0].set_value(demo.PEDIDO_ENVIO).run()
-    assert not app.exception
-    textos = " ".join(m.value for m in app.markdown)
-    assert "Comprovante enviado" in textos and "PAG-2026-900004" in textos
-    assert "99887" not in textos  # conta nunca inteira
-    assert (caminhos["saida"] / "rastros_chat.jsonl").exists()
-
-
-def test_sem_a_variavel_nao_ha_interruptor_nem_como_decidi(base, monkeypatch):
-    """Quem usa o chat não consegue ligar a visão do financeiro: depende de quem inicia o servidor."""
-    caminhos, _ = base
-    app = _abrir_tela(caminhos, monkeypatch)
-    assert len(app.sidebar.toggle) == 0
-    app.chat_input[0].set_value(demo.PEDIDO_OUTRA_AREA).run()
-    tela = " ".join(m.value for m in app.markdown) + " ".join(c.value for c in app.caption)
-    assert len(app.expander) == 0 and len(app.toggle) == 0
-    assert "PAG-2026-900003" not in tela and "12.900" not in tela and "CC-TEC-01" not in tela
-
-
-def test_com_a_variavel_o_interruptor_comeca_desligado(base, monkeypatch):
-    """O "Como decidi" mostra o que a busca achou: só na visão do financeiro."""
-    caminhos, _ = base
-    app = _abrir_tela(caminhos, monkeypatch, visao_financeiro=True)
-    app.chat_input[0].set_value(demo.PEDIDO_OUTRA_AREA).run()
-    assert len(app.expander) == 0  # desligado por padrão
-    app.sidebar.toggle[0].set_value(True).run()  # visão do financeiro
-    assert app.expander[0].label == "Como decidi"
-    internos = " ".join(m.value for m in app.markdown)
-    assert "PAG-2026-900003" in internos
 
 
 # ---------------------------------------------------------------- sigilo: o texto não depende da busca

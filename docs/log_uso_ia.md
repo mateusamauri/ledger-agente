@@ -231,3 +231,53 @@ Registro de todo trecho relevante feito com ajuda de IA: o que foi pedido, o que
   - comparação das decisões nos 8.000 pedidos antes e depois;
   - `scripts/avaliar.py`;
   - o chat no navegador (capturas refeitas).
+
+### 2026-12-14 — API (FastAPI) e página própria no lugar do Streamlit
+- **Ferramenta/modelo:** Claude Code (Opus)
+- **Objetivo:** trocar só a "casca" do chat. A API vira a porta de entrada do Ledger, e a página é um dos clientes; um portal interno ou o Slack chamariam a mesma API. O núcleo (`chat.py`), a decisão, a trava e o sigilo não mudam.
+- **Prompt resumido:**
+  - API FastAPI em `api.py`, sem regra de política; endpoints de solicitantes, conversa, mensagem, status da base e `/health`;
+  - identidade na sessão do servidor, área nunca vinda do navegador; "Como decidi" só com `LEDGER_VISAO_FINANCEIRO=1`, e sem ela a API nem o devolve;
+  - página em HTML, CSS e JavaScript puro, sem build, servida pela API;
+  - segurança: `textContent` em vez de HTML, sem CORS, limite de 1.000 caracteres na API, chave só no servidor;
+  - visual inspirado no Grupo OLX (roxo principal, laranja só para destaque), sem logo, nome ou marca da OLX; responsivo;
+  - testes com TestClient; remover o Streamlit só depois de a nova interface passar em tudo;
+  - Docker, README, arquitetura, capturas e log; parar antes do commit.
+- **Resultado:**
+  - `src/agente_comprovantes/api.py`: `criar_app(...)` (configurável nos testes) e `criar_app_do_ambiente()` (variáveis e `.env`);
+  - `src/agente_comprovantes/static/`: `index.html`, `estilo.css`, `app.js` e `icone.svg` (um recibo com um visto, desenhado para o Ledger);
+  - `scripts/servidor.py` (`python scripts/servidor.py`, porta 8000) ou `uvicorn agente_comprovantes.api:criar_app_do_ambiente --factory`;
+  - 22 testes em `tests/test_api.py`;
+  - removidos `scripts/chat.py`, `.streamlit/`, o extra `demo` (streamlit) e os 3 testes de tela; o extra novo é `api` (fastapi, uvicorn), e o `httpx` entrou no grupo `dev`;
+  - Docker: instala `.[api]`, expõe a porta 8000, e o comando `chat` sobe o `servidor.py`;
+  - 4 capturas novas com a base de demonstração (envio com a visão do financeiro, pergunta e resposta, escalado, celular).
+- **Decisões tomadas pela IA (para revisão):**
+  - **Página dentro do pacote** (`src/agente_comprovantes/static/`, não `static/` na raiz). Assim ela vai junto quando o pacote é instalado sem modo editável, como no Docker (conferido montando o wheel).
+  - **Sessão no servidor, sem biblioteca nova:** o cookie leva só um identificador aleatório (`secrets.token_urlsafe`), HttpOnly e SameSite=Strict. Quem entrou e as conversas ficam num dicionário em memória, com limites (500 sessões, 20 conversas por sessão). Trocar de pessoa descarta a sessão anterior. Uma conversa de outra sessão responde 404, igual a uma inexistente.
+  - **Corpo da mensagem:** só `texto` e `motor`; campos a mais são ignorados (e não recusados), para o teste mostrar que `area: "Tech"` no corpo não muda nada.
+  - **Sem a visão do financeiro, a API também não devolve** a justificativa interna nem o arquivo de origem: os dois falam do que a busca achou. O cartão vai sem o arquivo.
+  - **Cabeçalhos de segurança além do pedido:** CSP só com a própria origem e sem script inline, `nosniff`, `no-referrer`, `frame-ancestors 'none'`. `/docs` e `/openapi.json` desligados.
+  - **`/api/base`** devolve só versão e datas; o caminho do cadastro no servidor (que está no `versao.json`) não sai.
+  - **Login da demo:** `POST /api/entrar` com um e-mail da lista do cadastro; a página entra com a primeira pessoa ao abrir, como fazia a tela anterior.
+  - **Interruptor do "Como decidi"** mantido na página (começa desligado), mesmo com a API já filtrando pelo servidor.
+- **Erros da IA corrigidos na sessão:**
+  - nas capturas sem a variável aparecia a caixa "Como decidi (visão do financeiro)". A API não mandava o "Como decidi", então nada vazava, mas o `display:flex` do CSS vencia o atributo `hidden`. Corrigido com `[hidden] { display: none !important; }` e um teste que confere a regra;
+  - a caixa de texto ficava com altura de duas linhas depois do envio (a altura era medida antes de trocar o texto de exemplo);
+  - o `entrypoint.sh` ficou com CRLF na pasta de trabalho depois da edição; o git normalizaria no commit, mas o `docker build` copia da pasta. Convertido para LF.
+- **Incidente no ambiente:** ao desinstalar o streamlit do `.venv`, o `pip` falhou no meio, porque havia um `streamlit run scripts/chat.py` aberto desde as 17:33 (não iniciado pela IA, que não o encerrou). O pacote foi reinstalado na mesma versão (1.68.0) e os restos do pip foram apagados; `pip check` ficou limpo. O streamlit continua instalado no `.venv`, mas o projeto não depende mais dele: a suíte passa com o import do streamlit bloqueado.
+- **Conferência que a CSP fez sozinha:** o Playwright não conseguiu usar `wait_for_function` na página, porque a CSP bloqueia avaliar texto como JavaScript. As capturas passaram a esperar por seletores.
+- **Não testado:**
+  - Ollama e Claude de verdade (sem Ollama e sem chave nesta máquina; a página mostra o aviso e oferece só o motor de regras);
+  - a imagem Docker;
+  - o estado de carregando aparece por poucos milissegundos com o motor de regras e não entrou nas capturas.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Ajustes pedidos na revisão (antes do commit):**
+  - **Motor fora do alcance de quem pede.** O seletor de motor e a linha de motores indisponíveis só aparecem com `LEDGER_VISAO_FINANCEIRO=1`. Sem ela, vale o motor do servidor (`LEDGER_MOTOR`, padrão `regras`); se ele estiver indisponível, cai para regras e o motivo vai só para o log do servidor (`ledger.api`). A API ignora o campo `motor` do navegador e não devolve mais o motor usado fora do "Como decidi". 6 testes: o campo ignorado, o motor do servidor valendo, a queda para regras com aviso só no log, `LEDGER_MOTOR` lido do ambiente e, com a visão, a escolha aceita e o motor indisponível recusado.
+  - **Balão do envio sem repetição.** Com cartão, a página mostra só a saudação e "Segue o comprovante do pagamento a <fornecedor>"; data, valor, conta e protocolo ficam no cartão. `resposta.py` não mudou: a API continua devolvendo o texto completo (há teste), o mesmo do `predicoes.csv`.
+  - Decisão da IA: se o cliente do motor do servidor não inicia (pacote ausente, por exemplo), também cai para regras com aviso no log; só quando o financeiro escolheu o motor a API responde o erro.
+- **Como validei:**
+  - `pytest` completo: 238 passando com as duas interfaces juntas; 235 depois de remover os 3 testes da tela do Streamlit, rodando com o import do streamlit bloqueado; 241 depois dos ajustes da revisão;
+  - `ruff check` limpo;
+  - o servidor no ar em duas portas (com e sem `LEDGER_VISAO_FINANCEIRO`), dirigido no Edge via Playwright nas 4 capturas, sem erro no console;
+  - o wheel montado contém `static/`.
