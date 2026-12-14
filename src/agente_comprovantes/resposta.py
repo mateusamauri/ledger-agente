@@ -4,6 +4,16 @@ Política: até 5 linhas, cordial, em português.
 - enviar: cita fornecedor, data e valor; conta só com os 4 últimos dígitos; nunca o código de barras.
 - pedir_informacao: diz exatamente o que falta.
 - escalar: avisa que o financeiro vai retornar.
+
+Regra de sigilo (pedir e escalar): o texto ao solicitante só pode depender do pedido e de regras
+públicas, nunca do resultado da busca nos pagamentos. Se dependesse, a diferença entre duas
+respostas revelaria se um pagamento existe, inclusive um que a pessoa não tem permissão de ver.
+Por isso:
+- escalar usa uma lista FECHADA de motivos, todos decididos antes da busca (MOTIVOS_PUBLICOS);
+  todo o resto recebe o mesmo texto (CONFERENCIA), seja "não achei", "é de outra área",
+  "não é confiável" ou "cópias em conflito";
+- pedir_informacao não diz quantos pagamentos existem;
+- validar_sem_detalhes barra protocolo, valor, data de pagamento, centro de custo e contagem.
 """
 
 import re
@@ -39,24 +49,61 @@ def rascunho_enviar(solicitante: str, pagamento: dict) -> str:
     return "\n".join(linha for linha in linhas if linha)
 
 
-def rascunho_pedir_informacao(solicitante: str, fornecedor: str, quantidade: int, falta: str) -> str:
+def rascunho_pedir_informacao(solicitante: str, falta: str) -> str:
+    """Sem a quantidade de pagamentos: ela incluiria os que a pessoa não pode ver."""
     return "\n".join(
         [
-            f"Olá, {primeiro_nome(solicitante)}! Encontramos {quantidade} pagamentos para {fornecedor}.",
-            f"Para enviar o comprovante certo, pode nos informar {falta}?",
+            f"Olá, {primeiro_nome(solicitante)}! Para enviar o comprovante certo, falta um dado.",
+            f"Pode nos informar {falta}?",
             "Assim que recebermos, enviamos o comprovante.",
         ]
     )
 
 
-def rascunho_escalar(solicitante: str, aviso: str | None = None) -> str:
-    """`aviso`: por exemplo, que o pagamento pode ainda não ter chegado à base (ver politica.py)."""
+# Motivos que podem ser explicados: todos decididos antes da busca, só com o texto do pedido,
+# o cadastro e regras públicas. Nenhum outro motivo vai ao solicitante.
+MOTIVOS_PUBLICOS = {
+    "folha": "Comprovantes da folha de pagamento só podem ser enviados às áreas de RH e Finanças.",
+    "referencia_relativa": 'Não localizamos pagamentos por referências como "ontem"; precisamos da data.',
+    "fornecedor": "Não identificamos o fornecedor citado no nosso cadastro de fornecedores.",
+    "limite_voltas": "Não conseguimos identificar o pagamento ao longo da nossa conversa.",
+}
+ENCERRAMENTO_COM_MOTIVO = "O time financeiro vai analisar e retornar em breve."
+# Texto único para tudo que depende da busca (não achou, outra área, não confiável, conflito...)
+CONFERENCIA = "Seu pedido precisa de uma conferência do financeiro, que vai retornar em breve."
+
+
+def rascunho_escalar(solicitante: str, motivo: str | None = None, aviso: str | None = None) -> str:
+    """`motivo`: uma chave de MOTIVOS_PUBLICOS, ou None para o texto único de conferência.
+    `aviso`: que o pagamento pode ainda não ter chegado à base (depende só da data pedida)."""
+    if motivo is not None and motivo not in MOTIVOS_PUBLICOS:
+        raise ValueError(f"motivo fora da lista fechada: {motivo}")
     linhas = [
         f"Olá, {primeiro_nome(solicitante)}! Recebemos seu pedido de comprovante.",
+        MOTIVOS_PUBLICOS[motivo] if motivo else None,
         aviso,
-        "Ele foi encaminhado ao time financeiro, que vai retornar em breve.",
+        ENCERRAMENTO_COM_MOTIVO if motivo else CONFERENCIA,
     ]
     return "\n".join(linha for linha in linhas if linha)
+
+
+_DETALHES = {
+    "cita protocolo": re.compile(r"PAG[-\s]?\d{4}", re.I),
+    "cita valor": re.compile(r"R\$\s*\d|\b\d{1,3}(?:\.\d{3})*,\d{2}\b"),
+    "cita data": re.compile(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b"),
+    "cita centro de custo": re.compile(r"\bCC[-\s]?[A-Z]{2,}|centros? de custo", re.I),
+    "conta pagamentos": re.compile(
+        r"\b(?:\d+|dois|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez|v[áa]rios|alguns)\s+pagamentos\b",
+        re.I,
+    ),
+}
+
+
+def validar_sem_detalhes(texto: str, data_base: str | None = None) -> list[str]:
+    """Para pedir_informacao e escalar: nada que dependa dos pagamentos encontrados.
+    `data_base` (DD/MM/AAAA) é a data de `pagamentos_ate` do aviso de atraso, que é pública."""
+    limpo = texto.replace(data_base, " ") if data_base else texto
+    return validar_resposta(texto) + [nome for nome, padrao in _DETALHES.items() if padrao.search(limpo)]
 
 
 def validar_resposta(texto: str, pagamento: dict | None = None) -> list[str]:

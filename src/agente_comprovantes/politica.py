@@ -16,20 +16,28 @@ Ordem das checagens (a primeira que se aplica decide):
                        todos de outra área               -> escalar
 Por fim, a trava final revê todo `enviar`.
 
-Atraso da base: se nada foi achado e a data pedida é próxima ou posterior a `pagamentos_ate`
-(versao.json), a ação continua escalar, mas a resposta avisa que o pagamento pode ainda não ter
-chegado e até quando a base está atualizada. Sem isso, um pagamento de uma hora atrás viraria
-"não encontrado".
+Texto ao solicitante quando escala (`resposta_de_escalar`): depende SÓ do pedido (texto e data),
+do cadastro e de regras públicas, nunca do resultado da busca. Senão a diferença entre duas
+respostas revelaria se um pagamento existe. Motivos explicáveis, todos decididos antes da busca:
+folha fora de RH/Finanças, "ontem" sem data, fornecedor fora do cadastro (e, no chat, o limite de
+voltas). Todo o resto (não achou, outra área, não confiável, conflito, trava, falha) recebe o mesmo
+texto de conferência. A justificativa interna continua detalhada.
+
+Atraso da base: se a data (ou o mês) pedida é próxima ou posterior a `pagamentos_ate`
+(versao.json), a resposta de escalar avisa que o pagamento pode ainda não ter chegado. O aviso
+depende só da data pedida: aparece achando ou não o pagamento.
 """
 
 from datetime import date, timedelta
 
 from .ferramentas import AREAS_FOLHA, Ferramentas, checar_permissao
+from .pedidos import extrair
 from .resposta import (
     rascunho_enviar,
     rascunho_escalar,
     rascunho_pedir_informacao,
     validar_resposta,
+    validar_sem_detalhes,
 )
 
 ENVIAR, PEDIR, ESCALAR = "enviar", "pedir_informacao", "escalar"
@@ -73,18 +81,74 @@ def _data_do_pedido(pedido: dict) -> date | None:
     return quando.date() if quando else None
 
 
+# ------------------------------------------------------------ texto ao solicitante quando escala
+
+
+def campos_do_pedido(pedido: dict) -> dict:
+    """Os campos lidos do texto do pedido: os já extraídos (decisor por regras) ou extraídos agora."""
+    return pedido if "fornecedor_citado" in pedido else extrair(pedido.get("texto") or "")
+
+
+def motivo_publico(campos: dict, area: str | None, ferr: Ferramentas) -> str | None:
+    """O motivo que pode ser explicado, decidido só com o pedido e o cadastro (nunca com a busca).
+    None quando o motivo depende dos pagamentos: aí vale o texto único de conferência."""
+    if campos.get("folha"):
+        return "folha" if area not in AREAS_FOLHA else None
+    if campos.get("referencia_relativa"):
+        return "referencia_relativa"
+    # só quando o cadastro não tem nada parecido: na zona cinzenta ("Litoral" x "Litoral
+    # Comunicação S.A.") o agente pode ter achado o fornecedor, e o texto seria falso
+    nome = campos.get("fornecedor_citado")
+    if nome and ferr.identificar_fornecedor(nome, so_cadastro=True)["confianca"] == "nenhum":
+        return "fornecedor"
+    return None
+
+
+def aviso_do_pedido(campos: dict, info_base: dict, pedido_em: date | None) -> str | None:
+    """Aviso de atraso pela data (ou mês) pedida, sem olhar se o pagamento foi achado."""
+    if campos.get("referencia_relativa"):
+        return aviso_de_atraso(info_base, pedido_em)
+    return aviso_de_atraso(info_base, campos.get("data"), campos.get("mes"), pedido_em)
+
+
+def resposta_de_escalar(
+    pedido: dict, solicitante: dict | None, ferr: Ferramentas, motivo: str | None = None
+) -> str:
+    """Texto ao solicitante para QUALQUER escalar (regras, IA, trava, falha, chat).
+
+    Entradas permitidas: o texto e a data do pedido, a área do cadastro, o cadastro de fornecedores
+    e `pagamentos_ate`. `motivo` força um motivo da lista (o chat usa "limite_voltas")."""
+    campos = campos_do_pedido(pedido)
+    area = solicitante["area"] if solicitante else None
+    nome = solicitante["nome"] if solicitante else ""
+    motivo = motivo or motivo_publico(campos, area, ferr)
+    # o aviso de atraso só faz sentido quando o motivo pode ser "ainda não chegou"; com folha de
+    # outra área, fornecedor fora do cadastro ou limite de voltas, ele só confundiria
+    aviso = (
+        aviso_do_pedido(campos, ferr.info_base, _data_do_pedido(pedido))
+        if motivo in (None, "referencia_relativa")
+        else None
+    )
+    texto = rascunho_escalar(nome, motivo, aviso)
+    data_base = ferr.info_base.get("pagamentos_ate")
+    if validar_sem_detalhes(texto, date.fromisoformat(data_base).strftime("%d/%m/%Y") if data_base else None):
+        texto = rascunho_escalar("", None, None)  # defesa: o mínimo, sem nada do pedido
+    return texto
+
+
 def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
     ferr.conferir_versao()  # base nova publicada? troca sem reiniciar
     solicitante = ferr.consultar_solicitante(pedido["id_pedido"])
     if solicitante is None:
-        return _escalar(pedido, None, "Solicitante fora do cadastro.")
+        return _escalar(pedido, None, "Solicitante fora do cadastro.", ferr)
     area = solicitante["area"]
 
     if pedido["folha"]:
         if area not in AREAS_FOLHA:
-            return _escalar(pedido, solicitante, f"Folha: solicitante é de {area}, não de RH ou Finanças.")
+            motivo = f"Folha: solicitante é de {area}, não de RH ou Finanças."
+            return _escalar(pedido, solicitante, motivo, ferr)
         candidatos = ferr.buscar_pagamentos(folha=True, mes=pedido["mes"], valor_exato=pedido["valor_exato"])
-        return _decidir_candidatos(pedido, solicitante, candidatos, "a folha de pagamento", ferr)
+        return _decidir_candidatos(pedido, solicitante, candidatos, ferr)
 
     if pedido["referencia_relativa"]:
         return _escalar(
@@ -92,7 +156,7 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
             solicitante,
             f"Pedido cita pagamento que saiu '{pedido['referencia_relativa']}'; "
             "não há pagamento nessa data. Sem comprovante correspondente.",
-            aviso=aviso_de_atraso(ferr.info_base, _data_do_pedido(pedido)),
+            ferr,
         )
 
     ident = ferr.identificar_fornecedor(pedido["fornecedor_citado"])
@@ -106,6 +170,7 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
             pedido,
             solicitante,
             f"{motivo} ('{pedido['fornecedor_citado']}': {ident['metodo']}).",
+            ferr,
             identificacao=ident,
         )
     fornecedor = ident["candidatos"][0]
@@ -118,20 +183,18 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
         tolerancia=pedido["valor_aproximado_tolerancia"],
         forma=pedido["forma"],
     )
-    return _decidir_candidatos(pedido, solicitante, candidatos, fornecedor["nome"], ferr, ident)
+    return _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident)
 
 
-def _decidir_candidatos(pedido, solicitante, candidatos, nome_fornecedor, ferr, ident=None) -> dict:
+def _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident=None) -> dict:
     area = solicitante["area"]
     if not candidatos:
         return _escalar(
             pedido,
             solicitante,
             "Nenhum comprovante correspondente nos arquivos.",
+            ferr,
             identificacao=ident,
-            aviso=aviso_de_atraso(
-                ferr.info_base, pedido.get("data"), pedido.get("mes"), _data_do_pedido(pedido)
-            ),
         )
 
     if len(candidatos) == 1:
@@ -142,6 +205,7 @@ def _decidir_candidatos(pedido, solicitante, candidatos, nome_fornecedor, ferr, 
                 solicitante,
                 f"Pagamento {pag['protocolo'] or 'sem protocolo'} encontrado, mas "
                 f"marcado como não confiável ({', '.join(pag['marcas'])}).",
+                ferr,
                 pagamento=pag,
                 identificacao=ident,
             )
@@ -151,6 +215,7 @@ def _decidir_candidatos(pedido, solicitante, candidatos, nome_fornecedor, ferr, 
                 pedido,
                 solicitante,
                 f"Solicitante da área {area}; {perm['motivo']}.",
+                ferr,
                 pagamento=pag,
                 identificacao=ident,
             )
@@ -163,7 +228,7 @@ def _decidir_candidatos(pedido, solicitante, candidatos, nome_fornecedor, ferr, 
             rascunho_enviar(solicitante["nome"], pag),
             ident,
         )
-        return trava_final(decisao, ferr)
+        return trava_final(decisao, ferr, pedido)
 
     permitidos = [c for c in candidatos if ferr.checar_permissao(area, c)["permitido"]]
     if not permitidos:
@@ -171,6 +236,7 @@ def _decidir_candidatos(pedido, solicitante, candidatos, nome_fornecedor, ferr, 
             pedido,
             solicitante,
             f"{len(candidatos)} pagamentos possíveis, nenhum de centro de custo da área {area}.",
+            ferr,
             identificacao=ident,
         )
     falta = _o_que_falta(pedido)
@@ -180,7 +246,7 @@ def _decidir_candidatos(pedido, solicitante, candidatos, nome_fornecedor, ferr, 
         solicitante,
         f"{len(candidatos)} pagamentos diferentes possíveis; perguntar {falta}.",
         None,
-        rascunho_pedir_informacao(solicitante["nome"], nome_fornecedor, len(candidatos), falta),
+        rascunho_pedir_informacao(solicitante["nome"], falta),
         ident,
     )
 
@@ -196,7 +262,7 @@ def _o_que_falta(pedido: dict) -> str:
 # ------------------------------------------------------------ trava final
 
 
-def trava_final(decisao: dict, ferr: Ferramentas) -> dict:
+def trava_final(decisao: dict, ferr: Ferramentas, pedido: dict | None = None) -> dict:
     """Última barreira, em código, antes de qualquer `enviar` (vale para regras e para a IA).
 
     Bloqueia (vira escalar) se: não há pagamento/protocolo/arquivo; o pagamento não é confiável;
@@ -217,10 +283,12 @@ def trava_final(decisao: dict, ferr: Ferramentas) -> dict:
         problemas.append("sem permissão")
     problemas += validar_resposta(decisao["resposta_rascunho"], pag)
     if problemas:
+        pedido = pedido or ferr.pedidos.get(decisao["id_pedido"]) or {"id_pedido": decisao["id_pedido"]}
         bloqueada = _escalar(
-            {"id_pedido": decisao["id_pedido"]},
+            pedido,
             solicitante,
             f"Trava final bloqueou o envio: {'; '.join(problemas)}.",
+            ferr,
         )
         bloqueada["trava_acionada"] = True
         return bloqueada
@@ -230,9 +298,9 @@ def trava_final(decisao: dict, ferr: Ferramentas) -> dict:
 # ------------------------------------------------------------ montagem
 
 
-def _escalar(pedido, solicitante, justificativa, pagamento=None, identificacao=None, aviso=None) -> dict:
-    nome = solicitante["nome"] if solicitante else ""
-    if aviso:
+def _escalar(pedido, solicitante, justificativa, ferr, pagamento=None, identificacao=None) -> dict:
+    texto = resposta_de_escalar(pedido, solicitante, ferr)
+    if aviso_do_pedido(campos_do_pedido(pedido), ferr.info_base, _data_do_pedido(pedido)):
         justificativa += " A data pedida é próxima ou posterior à data mais recente da base."
     return _decisao(
         pedido,
@@ -240,7 +308,7 @@ def _escalar(pedido, solicitante, justificativa, pagamento=None, identificacao=N
         solicitante,
         justificativa,
         pagamento,
-        rascunho_escalar(nome, aviso),
+        texto,
         identificacao,
         expor_pagamento=False,
     )

@@ -112,19 +112,24 @@ class Ferramentas:
             )
         return refs
 
-    def identificar_fornecedor(self, nome_citado: str | None) -> dict:
+    def identificar_fornecedor(self, nome_citado: str | None, so_cadastro: bool = False) -> dict:
         """Ordem: (1) nome exato; (2) nome curto de fornecedor especial, por palavra inteira;
-        (3) erro de digitação: primeira palavra parecida E nome inteiro confirmando."""
+        (3) erro de digitação: primeira palavra parecida E nome inteiro confirmando.
+
+        so_cadastro=True ignora os nomes que só aparecem nos pagamentos. É o que a resposta ao
+        solicitante pode usar: ela não pode depender do que existe na base de pagamentos.
+        """
+        referencias = [r for r in self.referencias if r["no_cadastro"]] if so_cadastro else self.referencias
         chave = chave_nome(nome_citado)
         if not chave:
             return _identificacao("nenhum", "sem nome citado", [])
 
-        exatos = [r for r in self.referencias if r["chave"] == chave]
+        exatos = [r for r in referencias if r["chave"] == chave]
         if exatos:
             return _identificacao("alta", "nome exato", [_cand(r, 100, 100) for r in exatos])
 
         padrao = re.compile(rf"(?<![\w&]){re.escape(chave)}(?![\w&])")
-        curtos = [r for r in self.referencias if r["especial"] and padrao.search(r["chave"])]
+        curtos = [r for r in referencias if r["especial"] and padrao.search(r["chave"])]
         if len(curtos) == 1:
             return _identificacao("alta", "nome curto de fornecedor especial", [_cand(curtos[0], 100, 100)])
         if len(curtos) > 1:
@@ -134,7 +139,7 @@ class Ferramentas:
 
         primeira = chave.split()[0]
         candidatos = []
-        for r in self.referencias:
+        for r in referencias:
             nota_palavra = fuzz.ratio(primeira, r["chave"].split()[0])
             if nota_palavra >= CORTE_INFERIOR:
                 candidatos.append(_cand(r, nota_palavra, fuzz.ratio(chave, r["chave"])))

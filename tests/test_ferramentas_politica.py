@@ -12,7 +12,7 @@ from agente_comprovantes.ferramentas import Ferramentas, checar_permissao
 from agente_comprovantes.normalizacao import chave_nome
 from agente_comprovantes.pedidos import extrair
 from agente_comprovantes.politica import aviso_de_atraso, decidir_por_regras, trava_final
-from agente_comprovantes.resposta import rascunho_enviar, validar_resposta
+from agente_comprovantes.resposta import rascunho_enviar, validar_resposta, validar_sem_detalhes
 
 LITORAL = "99.301.506/0001-00"
 PAMPA = "99.300.700/0001-00"
@@ -283,3 +283,98 @@ def test_saiu_ontem_escala_com_aviso_de_atraso(ferr):
     assert d["acao"] == "escalar" and "pode ainda não ter chegado" in d["resposta_rascunho"]
     sem_data = decidir(ferr, "PED-MKT", texto)  # sem a data do pedido não dá para afirmar nada
     assert sem_data["acao"] == "escalar" and "pode ainda não ter chegado" not in sem_data["resposta_rascunho"]
+
+
+# ---------------------------------------------------------------- sigilo: o texto não depende da busca
+# O texto ao solicitante só pode depender do pedido e de regras públicas. Se dependesse da busca,
+# comparar duas respostas revelaria se um pagamento existe (inclusive de outra área).
+
+
+def test_outra_area_e_inexistente_na_mesma_data_dao_o_mesmo_texto(ferr):
+    outra_area = decidir(ferr, "PED-TEC", "Preciso do comprovante da Litoral Comunicação S.A. de 07/05/2026.")
+    inexistente = decidir(ferr, "PED-TEC", "Preciso do comprovante da Litoral Comunicação S.A. de 08/05/2026.")
+    assert outra_area["acao"] == inexistente["acao"] == "escalar"
+    assert outra_area["resposta_rascunho"] == inexistente["resposta_rascunho"]
+    # a justificativa interna continua detalhada (e diferente)
+    assert "pertence a Marketing" in outra_area["justificativa"]
+    assert "Nenhum comprovante" in inexistente["justificativa"]
+
+
+def test_tudo_que_depende_da_busca_recebe_o_mesmo_texto(ferr):
+    textos = {
+        # não confiável (PAG-4, Tech) x inexistente, mesma data
+        decidir(ferr, "PED-TEC", "Preciso do comprovante da Pampa Engenharia ME de 01/06/2026.")["resposta_rascunho"],
+        decidir(ferr, "PED-TEC", "Preciso do comprovante da Pampa Engenharia ME de 02/06/2026.")["resposta_rascunho"],
+        # vários pagamentos, todos de outra área
+        decidir(ferr, "PED-TEC", "Preciso do comprovante da Litoral Comunicação S.A. de maio.")["resposta_rascunho"],
+        decidir(ferr, "PED-TEC", "Preciso do comprovante da Litoral Comunicação S.A. de julho.")["resposta_rascunho"],
+    }
+    assert textos == {
+        "Olá, Aline! Recebemos seu pedido de comprovante.\n"
+        "Seu pedido precisa de uma conferência do financeiro, que vai retornar em breve."
+    }
+
+
+def test_fornecedor_fora_do_cadastro_com_ou_sem_pagamentos_da_o_mesmo_texto(ferr):
+    """Cerrado não está no cadastro, mas aparece nos pagamentos. Se o texto usasse os nomes dos
+    pagamentos, ela não cairia no motivo 'fornecedor' e o texto revelaria que há pagamento."""
+    com_pagamento = decidir(ferr, "PED-MKT", "Preciso do comprovante da Cerrado Suprimentos S.A. de 03/03/2026.")
+    sem_pagamento = decidir(ferr, "PED-MKT", "Preciso do comprovante da Cerrado Suprimentos S.A. de 04/03/2026.")
+    inventado = decidir(ferr, "PED-MKT", "Preciso do comprovante da Zênite Suprimentos S.A. de 03/03/2026.")
+    assert {com_pagamento["acao"], sem_pagamento["acao"], inventado["acao"]} == {"escalar"}
+    assert com_pagamento["resposta_rascunho"] == sem_pagamento["resposta_rascunho"] == inventado["resposta_rascunho"]
+    assert "Não identificamos o fornecedor" in inventado["resposta_rascunho"]
+
+
+@pytest.mark.parametrize(
+    "id_pedido, texto, trecho",
+    [
+        ("PED-MKT", "Preciso do comprovante da folha de outubro.", "só podem ser enviados às áreas de RH e Finanças"),
+        ("PED-MKT", "Preciso do comprovante da Litoral Comunicação S.A. que saiu ontem.", '"ontem"'),
+        ("PED-MKT", "Preciso do comprovante da Coral Engenharia de 07/05/2026.", "Não identificamos o fornecedor"),
+    ],
+)
+def test_motivos_explicaveis_decididos_antes_da_busca(ferr, id_pedido, texto, trecho):
+    d = decidir(ferr, id_pedido, texto)
+    assert d["acao"] == "escalar" and trecho in d["resposta_rascunho"]
+    assert "conferência do financeiro" not in d["resposta_rascunho"]
+
+
+def test_aviso_de_atraso_aparece_achando_ou_nao_o_pagamento(ferr):
+    ferr.info_base = {"pagamentos_ate": "2026-05-08"}
+    achou_outra_area = decidir(ferr, "PED-TEC", "Preciso do comprovante da Litoral Comunicação S.A. de 07/05/2026.")
+    nao_achou = decidir(ferr, "PED-TEC", "Preciso do comprovante da Litoral Comunicação S.A. de 08/05/2026.")
+    assert "pode ainda não ter chegado" in achou_outra_area["resposta_rascunho"]
+    assert achou_outra_area["resposta_rascunho"] == nao_achou["resposta_rascunho"]
+
+
+def test_pedir_informacao_nao_diz_quantos_pagamentos_existem(ferr):
+    d = decidir(ferr, "PED-MKT", "Podem me mandar o comprovante da Litoral Comunicação S.A.?")
+    assert d["acao"] == "pedir_informacao" and validar_sem_detalhes(d["resposta_rascunho"]) == []
+    assert "2 pagamentos" not in d["resposta_rascunho"]
+
+
+def test_validador_sem_detalhes():
+    assert validar_sem_detalhes("Olá! Seu pedido foi encaminhado ao financeiro.") == []
+    assert "cita protocolo" in validar_sem_detalhes("Era o PAG-2026-000001.")
+    assert "cita valor" in validar_sem_detalhes("Achei um de R$ 990,00.")
+    assert "cita valor" in validar_sem_detalhes("Achei um de 2.225,38.")
+    assert "cita data" in validar_sem_detalhes("Foi pago em 07/05/2026.")
+    assert "cita data" in validar_sem_detalhes("Foi pago em 2026-05-07.")
+    assert "cita centro de custo" in validar_sem_detalhes("É do CC-MKT-01.")
+    assert "cita centro de custo" in validar_sem_detalhes("O centro de custo é de outra área.")
+    assert "conta pagamentos" in validar_sem_detalhes("Encontramos três pagamentos.")
+    # a data da base, no aviso de atraso, é pública
+    aviso = "A base está atualizada com pagamentos até 31/10/2026."
+    assert validar_sem_detalhes(aviso, "31/10/2026") == [] and validar_sem_detalhes(aviso) == ["cita data"]
+
+
+def test_trava_final_tambem_usa_o_texto_unico(ferr):
+    pag = ferr.buscar_pagamentos(LITORAL, data=date(2026, 5, 7))[0]
+    pedido = {"id_pedido": "PED-TEC", "texto": "Preciso do comprovante da Litoral Comunicação S.A. de 07/05/2026."}
+    decisao = {"id_pedido": "PED-TEC", "acao": "enviar", "protocolo": pag["protocolo"], "arquivo": pag["arquivo"],
+               "justificativa": "x", "resposta_rascunho": rascunho_enviar("Aline", pag), "pagamento": pag,
+               "identificacao": None, "trava_acionada": False}
+    d = trava_final(decisao, ferr, pedido)
+    assert d["trava_acionada"] is True
+    assert d["resposta_rascunho"] == decidir(ferr, "PED-TEC", pedido["texto"])["resposta_rascunho"]

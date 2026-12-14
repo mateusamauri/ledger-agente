@@ -297,10 +297,42 @@ def test_busca_vazia_perto_do_fim_da_base_garante_o_aviso_na_resposta(ferr):  # 
 
 def test_busca_vazia_de_data_antiga_nao_ganha_aviso(ferr):  # noqa: F811
     ferr.info_base = {"pagamentos_ate": "2026-10-31"}
-    resposta = "Olá, Camila! Encaminhei ao time financeiro, que vai retornar em breve."
     roteiro = [
         [("buscar_pagamentos", {"cnpj": LITORAL, "data": "2026-03-02"})],
-        [registrar("escalar", resposta=resposta)],
+        [registrar("escalar", resposta="Olá, Camila! Encaminhei ao time financeiro, que vai retornar em breve.")],
     ]
-    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
-    assert d["resposta_rascunho"] == resposta
+    d = decidir_com_agente(pedido(texto="Comprovante da Litoral Comunicação S.A. de 02/03/2026."), ferr,
+                           ModeloFalso(roteiro))
+    assert "pode ainda não ter chegado" not in d["resposta_rascunho"]
+
+
+# ---------------------------------------------------------------- sigilo: o texto não depende da busca
+
+
+def test_texto_de_escalar_do_modelo_e_sempre_trocado_pelo_do_codigo(ferr):  # noqa: F811
+    """O modelo viu que o pagamento existe e é de outra área, e contou. O código descarta."""
+    revelador = "Olá, Aline! Achei o pagamento de R$ 2.225,38, mas ele é do CC-MKT-01, de Marketing."
+    roteiro = [
+        [("buscar_pagamentos", {"cnpj": LITORAL, "data": "2026-05-07"})],
+        [("checar_permissao", {"refs": ["PAG-2026-000001"]})],
+        [registrar("escalar", resposta=revelador)],
+    ]
+    texto = "Preciso do comprovante da Litoral Comunicação S.A. de 07/05/2026."
+    d = decidir_com_agente(pedido("PED-TEC", texto), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["rastro"]["resposta_substituida"] is True
+    assert "2.225" not in d["resposta_rascunho"] and "Marketing" not in d["resposta_rascunho"]
+    assert "conferência do financeiro" in d["resposta_rascunho"]
+    assert "Marketing" in d["rastro"]["decisao_do_modelo"]["resposta"]  # o original fica no rastro
+
+
+@pytest.mark.parametrize(
+    "resposta",
+    [
+        "Olá! Encontrei 3 pagamentos da Litoral. Qual é a data?",  # contagem
+        "Olá! É o de 07/05 ou o de 20/05?",  # datas dos pagamentos achados
+        "Olá! Há um no CC-MKT-01; qual o valor?",  # centro de custo
+    ],
+)
+def test_pedir_informacao_que_revela_a_busca_tem_a_resposta_trocada(ferr, resposta):  # noqa: F811
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso([[registrar("pedir_informacao", resposta=resposta)]]))
+    assert d["resposta_substituida"] is True and "data e o valor exato" in d["resposta_rascunho"]

@@ -13,7 +13,6 @@ Nunca cai no decisor por regras em silêncio.
 
 import inspect
 import json
-import re
 import time
 from datetime import date
 
@@ -21,8 +20,8 @@ from .ferramentas import Ferramentas
 from .llm import FalhaDoModelo, Uso
 from .normalizacao import ultimos_digitos_conta
 from .pedidos import extrair
-from .politica import ENVIAR, ESCALAR, PEDIR, aviso_de_atraso, trava_final
-from .resposta import formatar_valor, primeiro_nome, rascunho_escalar, validar_resposta
+from .politica import ENVIAR, ESCALAR, PEDIR, resposta_de_escalar, trava_final
+from .resposta import formatar_valor, rascunho_pedir_informacao, validar_sem_detalhes
 
 MAX_TURNOS = 8  # chamadas ao modelo por pedido
 MAX_PAGAMENTOS_NA_RESPOSTA = 15  # a busca devolve no máximo isto ao modelo (e informa o total)
@@ -77,13 +76,15 @@ linhas, tratando a pessoa pelo primeiro nome.
 - enviar: cite o fornecedor, a data (DD/MM/AAAA), o valor (R$ 1.234,56) e o protocolo. Se o
   pagamento tem conta_final, escreva "Conta de destino com final XXXX"; se é boleto, "Pagamento
   feito por boleto.". Nunca escreva outro número de conta nem código de barras.
-- pedir_informacao: diga exatamente o que falta. Não cite protocolos, datas nem valores dos
-  pagamentos encontrados (a pessoa pode não ter permissão para ver todos).
-- escalar: diga que o pedido foi encaminhado ao time financeiro, que vai retornar. Sem detalhes
-  dos pagamentos.
-- Base atrasada: a mensagem do pedido diz até que data a base tem pagamentos ("pagamentos até").
-  Se a busca não achar nada e a data pedida for próxima ou posterior a essa data, escale e diga
-  que o pagamento pode ainda não ter chegado à base, informando até quando ela está atualizada.
+- pedir_informacao: diga exatamente o que falta (data, valor exato, forma...). Não diga quantos
+  pagamentos encontrou e não cite protocolos, datas, valores nem centros de custo dos pagamentos
+  encontrados: a pessoa pode não ter permissão para ver todos.
+- escalar: escreva só que o pedido foi encaminhado ao time financeiro, que vai retornar. Nunca
+  explique o que a busca encontrou (nem "não achei", nem "é de outra área"): a diferença entre
+  respostas revelaria se o pagamento existe. O texto final de escalar é montado pelo código, a
+  partir de uma lista fechada de motivos que não dependem da busca.
+- A resposta de pedir e de escalar nunca cita protocolo, valor, data de pagamento ou centro de
+  custo; se citar, é trocada por um texto padrão.
 
 A justificativa é para o time interno: curta, dizendo o que pesou na decisão (ex.: "pagamento
 único, CC-MKT-01 é de Marketing, a área do solicitante")."""
@@ -390,8 +391,8 @@ def decidir_com_agente(pedido: dict, ferr: Ferramentas, cliente, max_turnos: int
 
 
 def _decisao_de_falha(pedido: dict, sessao: Sessao, falha: str) -> dict:
-    nome = sessao.solicitante["nome"] if sessao.solicitante else ""
-    return _decisao(pedido, ESCALAR, f"Falha do agente: {falha}.", rascunho_escalar(nome), None)
+    texto = resposta_de_escalar(pedido, sessao.solicitante, sessao.ferr)
+    return _decisao(pedido, ESCALAR, f"Falha do agente: {falha}.", texto, None)
 
 
 def _montar_decisao(pedido: dict, sessao: Sessao, registro: dict, ferr: Ferramentas) -> dict:
@@ -404,46 +405,33 @@ def _montar_decisao(pedido: dict, sessao: Sessao, registro: dict, ferr: Ferramen
         # o pagamento vem do que a busca devolveu, nunca do que o modelo escreveu
         pag = sessao.vistos.get((registro.get("protocolo") or "").strip())
         decisao = _decisao(pedido, ENVIAR, justificativa, resposta, pag)
-        return trava_final(decisao, ferr)  # a mesma trava do decisor por regras
+        return trava_final(decisao, ferr, pedido)  # a mesma trava do decisor por regras
 
     if acao not in (PEDIR, ESCALAR):
         return _decisao_de_falha(pedido, sessao, f"ação desconhecida '{acao}'")
 
-    # pedir/escalar não expõem pagamento; a resposta não pode citar protocolo nem fugir da política
-    decisao = _decisao(pedido, acao, justificativa, resposta, None)
-    aviso = _aviso_de_atraso(sessao, ferr) if acao == ESCALAR else None
-    if not resposta or re.search(r"PAG-\d{4}-\d+", resposta, re.I) or validar_resposta(resposta):
-        decisao["resposta_rascunho"] = (
-            rascunho_escalar(nome, aviso) if acao == ESCALAR else _PEDIR_PADRAO.format(primeiro_nome(nome))
-        )
-        decisao["resposta_substituida"] = True
-    elif aviso and "atualizada" not in resposta:
-        # o aviso de atraso é garantido em código, não depende do modelo lembrar
-        decisao["resposta_rascunho"] = rascunho_escalar(nome, aviso)
+    if acao == ESCALAR:
+        # o texto de escalar é sempre o do código: o do modelo depende do que ele viu na busca
+        texto = resposta_de_escalar(pedido, sessao.solicitante, ferr)
+        decisao = _decisao(pedido, ESCALAR, justificativa, texto, None)
+        decisao["resposta_substituida"] = resposta != texto
+        return decisao
+
+    # pedir_informacao: o texto do modelo, se não citar nada dos pagamentos encontrados
+    decisao = _decisao(pedido, PEDIR, justificativa, resposta, None)
+    if not resposta or validar_sem_detalhes(resposta, _data_da_base(ferr)):
+        decisao["resposta_rascunho"] = rascunho_pedir_informacao(nome, _FALTA_PADRAO)
         decisao["resposta_substituida"] = True
     return decisao
 
 
-def _aviso_de_atraso(sessao: "Sessao", ferr: Ferramentas) -> str | None:
-    """Busca vazia para uma data próxima/posterior à base, ou pagamento citado como "ontem"."""
-    quando = sessao.pedido.get("data_hora")
-    pedido_em = quando.date() if quando else None
-    for c in sessao.chamadas:
-        if c["ferramenta"] != "buscar_pagamentos" or c["erro"] or c["resposta"].get("total") != 0:
-            continue
-        a = c["argumentos"]
-        datas = [date.fromisoformat(a[k]) for k in ("data", "data_fim") if a.get(k)]
-        if aviso := aviso_de_atraso(ferr.info_base, max(datas) if datas else None, a.get("mes"), pedido_em):
-            return aviso
-    if pedido_em and extrair(sessao.pedido["texto"])["referencia_relativa"]:
-        return aviso_de_atraso(ferr.info_base, pedido_em)
-    return None
+_FALTA_PADRAO = "a data e o valor exato do pagamento"
 
 
-_PEDIR_PADRAO = (
-    "Olá, {}! Encontramos mais de um pagamento que pode ser o do seu pedido.\n"
-    "Para enviar o comprovante certo, pode nos informar a data e o valor exato do pagamento?"
-)
+def _data_da_base(ferr: Ferramentas) -> str | None:
+    """pagamentos_ate em DD/MM/AAAA: a única data que uma resposta de pedir/escalar pode citar."""
+    ate = ferr.info_base.get("pagamentos_ate")
+    return date.fromisoformat(ate).strftime("%d/%m/%Y") if ate else None
 
 
 def _decisao(pedido, acao, justificativa, resposta, pagamento) -> dict:
