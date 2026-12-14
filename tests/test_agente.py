@@ -1,0 +1,306 @@
+"""Laço do agente com um modelo FALSO (roteiro fixo de chamadas), sem rede e sem custo.
+
+Testa o que é código nosso: execução das ferramentas, limite de turnos, falhas, a trava final
+valendo para a IA, e o formato das requisições ao SDK da Anthropic.
+"""
+
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from agente_comprovantes.agente import FERRAMENTAS, SISTEMA, decidir_com_agente
+from agente_comprovantes.llm import Chamada, FalhaDoModelo, Turno, Uso
+from agente_comprovantes.llm.anthropic import ClienteAnthropic, custo
+
+from .test_ferramentas_politica import LITORAL, PAMPA, ferr  # noqa: F401  (fixture)
+
+
+class ModeloFalso:
+    """Devolve, a cada turno, as chamadas do roteiro. Guarda os resultados recebidos."""
+
+    modelo = "falso"
+
+    def __init__(self, roteiro, erro_no_turno=None):
+        self.roteiro = list(roteiro)
+        self.erro_no_turno = erro_no_turno
+        self.resultados = []
+        self.lembretes = []
+
+    def nova_conversa(self, sistema, ferramentas, texto):
+        self.texto_inicial = texto
+        return self
+
+    def responder(self):
+        n = len(self.resultados) + len(self.lembretes) + 1
+        if self.erro_no_turno == n:
+            raise FalhaDoModelo("API 529: overloaded")
+        chamadas = self.roteiro.pop(0) if self.roteiro else []
+        return Turno(
+            chamadas=[Chamada(f"c{n}{i}", nome, args) for i, (nome, args) in enumerate(chamadas)],
+            parada="tool_use" if chamadas else "end_turn",
+            uso=Uso(entrada=100, saida=20, cache_leitura=1000),
+        )
+
+    def devolver(self, resultados):
+        self.resultados.append(resultados)
+
+    def lembrar(self, texto):
+        self.lembretes.append(texto)
+
+    def custo(self, uso):
+        return custo("claude-haiku-5-5", uso)
+
+
+def pedido(id_pedido="PED-MKT", texto="Preciso do comprovante do pagamento de 07/05/2026 da Litoral Comunicação S.A."):
+    return {"id_pedido": id_pedido, "canal": "csv", "data_hora": datetime(2026, 11, 10, 9, 0),
+            "solicitante": "Camila Rocha", "texto": texto}
+
+
+RESPOSTA_OK = (
+    "Olá, Camila! Segue o comprovante do pagamento a Litoral Comunicação S.A.\n"
+    "Data: 07/05/2026 · Valor: R$ 2.225,38 · Protocolo: PAG-2026-000001.\n"
+    "Conta de destino com final 6315."
+)
+
+
+def registrar(acao, protocolo="", resposta=RESPOSTA_OK, justificativa="teste"):
+    return ("registrar_decisao", {"acao": acao, "protocolo": protocolo, "justificativa": justificativa,
+                                  "resposta": resposta})
+
+
+ROTEIRO_ENVIO = [
+    [("consultar_solicitante", {}), ("extrair_campos", {})],
+    [("identificar_fornecedor", {"nome_citado": "Litoral Comunicação S.A."})],
+    [("buscar_pagamentos", {"cnpj": LITORAL, "data": "2026-05-07"})],
+    [("checar_permissao", {"refs": ["PAG-2026-000001"]})],
+    [registrar("enviar", "PAG-2026-000001")],
+]
+
+
+# ---------------------------------------------------------------- caminho feliz
+
+
+def test_envio_completo_com_rastro(ferr):  # noqa: F811
+    modelo = ModeloFalso(ROTEIRO_ENVIO)
+    d = decidir_com_agente(pedido(), ferr, modelo)
+    assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-000001"
+    assert d["arquivo"] == "PAG-2026-000001.xml"  # vem da base, não do modelo
+    assert d["trava_acionada"] is False
+    r = d["rastro"]
+    assert [c["ferramenta"] for c in r["chamadas"]] == [
+        "consultar_solicitante", "extrair_campos", "identificar_fornecedor", "buscar_pagamentos",
+        "checar_permissao", "registrar_decisao"]
+    assert r["turnos"] == 5 and r["tokens"]["entrada"] == 500 and r["tokens"]["cache_leitura"] == 5000
+    assert 0 < r["custo_usd"] < r["custo_sem_cache_usd"]
+    assert "Camila Rocha" in modelo.texto_inicial and "<pedido>" in modelo.texto_inicial
+
+
+def test_resultado_da_busca_nao_mostra_conta_nem_codigo_de_barras(ferr):  # noqa: F811
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(ROTEIRO_ENVIO))
+    busca = next(c for c in d["rastro"]["chamadas"] if c["ferramenta"] == "buscar_pagamentos")
+    pag = busca["resposta"]["pagamentos"][0]
+    assert pag["conta_final"] == "6315" and "conta_destino" not in pag and "codigo_barras" not in pag
+
+
+def test_folha_e_permissao_do_rh(ferr):  # noqa: F811
+    roteiro = [
+        [("buscar_pagamentos", {"folha": True, "mes": 10})],
+        [("checar_permissao", {"refs": ["PAG-2026-000005"]})],
+        [registrar("enviar", "PAG-2026-000005", resposta="Olá, Renata! Segue o comprovante da folha.")],
+    ]
+    d = decidir_com_agente(pedido("PED-RH"), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-000005"
+    assert d["rastro"]["chamadas"][1]["resposta"]["PAG-2026-000005"]["permitido"] is True
+
+
+# ---------------------------------------------------------------- a trava final vale para a IA
+
+
+@pytest.mark.parametrize(
+    "id_pedido, roteiro, motivo",
+    [
+        # enviar um pagamento que nunca veio da busca
+        ("PED-MKT", [[registrar("enviar", "PAG-2026-000002")]], "sem pagamento"),
+        # área sem permissão (Tech pedindo pagamento de CC de Marketing)
+        ("PED-TEC", ROTEIRO_ENVIO[2:3] + [[registrar("enviar", "PAG-2026-000001")]], "sem permissão"),
+        # pagamento não confiável
+        ("PED-TEC", [[("buscar_pagamentos", {"cnpj": PAMPA, "mes": 6})], [registrar("enviar", "PAG-2026-000004")]],
+         "não confiável"),
+        # resposta com a conta inteira
+        ("PED-MKT", ROTEIRO_ENVIO[2:3] + [[registrar("enviar", "PAG-2026-000001",
+                                                    resposta="Conta 001/1706/12631-5.")]], "4 últimos"),
+    ],
+)
+def test_trava_final_bloqueia_envio_do_modelo(ferr, id_pedido, roteiro, motivo):  # noqa: F811
+    d = decidir_com_agente(pedido(id_pedido), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["trava_acionada"] is True
+    assert d["protocolo"] == d["arquivo"] == ""
+    assert motivo in d["justificativa"]
+    assert d["rastro"]["decisao_do_modelo"]["acao"] == "enviar"  # o que o modelo queria fica gravado
+
+
+def test_checar_permissao_so_aceita_pagamento_buscado(ferr):  # noqa: F811
+    roteiro = [[("checar_permissao", {"refs": ["PAG-2026-000001"]})], [registrar("escalar")]]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert "erro" in d["rastro"]["chamadas"][0]["resposta"]["PAG-2026-000001"]
+
+
+# ---------------------------------------------------------------- falhas -> escalar "falha do agente"
+
+
+def test_erro_da_api_vira_escalar(ferr):  # noqa: F811
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(ROTEIRO_ENVIO, erro_no_turno=3))
+    assert d["acao"] == "escalar" and d["justificativa"].startswith("Falha do agente: API 529")
+    assert d["rastro"]["falha"]
+
+
+def test_limite_de_turnos(ferr):  # noqa: F811
+    roteiro = [[("consultar_solicitante", {})]] * 20
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro), max_turnos=8)
+    assert d["acao"] == "escalar" and "limite de 8 turnos" in d["justificativa"]
+    assert d["rastro"]["turnos"] == 8
+
+
+def test_modelo_que_nunca_registra(ferr):  # noqa: F811
+    modelo = ModeloFalso([[], []])
+    d = decidir_com_agente(pedido(), ferr, modelo)
+    assert d["acao"] == "escalar" and "sem registrar_decisao" in d["justificativa"]
+    assert len(modelo.lembretes) == 1  # um lembrete antes de desistir
+
+
+def test_argumento_invalido_volta_como_erro_e_o_modelo_continua(ferr):  # noqa: F811
+    roteiro = [
+        [("buscar_pagamentos", {"cnpj": LITORAL, "data": "07/05/2026"}), ("ferramenta_x", {})],
+        [("identificar_fornecedor", {"nome": "errado"})],
+        [registrar("escalar", resposta="Olá, Camila! Seu pedido foi encaminhado ao financeiro.")],
+    ]
+    modelo = ModeloFalso(roteiro)
+    d = decidir_com_agente(pedido(), ferr, modelo)
+    assert [erro for _, _, _, erro in modelo.resultados[0]] == [True, True]
+    assert modelo.resultados[1][0][3] is True
+    assert d["acao"] == "escalar" and d["rastro"]["falha"] is None
+
+
+# ---------------------------------------------------------------- respostas de pedir/escalar
+
+
+def test_pedir_informacao_que_cita_protocolo_tem_a_resposta_trocada(ferr):  # noqa: F811
+    roteiro = [[registrar("pedir_informacao", resposta="Achei PAG-2026-000001 e PAG-2026-000002, qual?")]]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "pedir_informacao" and d["resposta_substituida"] is True
+    assert "PAG-" not in d["resposta_rascunho"] and "data e o valor exato" in d["resposta_rascunho"]
+
+
+def test_acao_desconhecida_escala(ferr):  # noqa: F811
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso([[registrar("aprovar")]]))
+    assert d["acao"] == "escalar" and "ação desconhecida" in d["justificativa"]
+
+
+# ---------------------------------------------------------------- ferramentas e prompt
+
+
+def test_busca_por_periodo(ferr):  # noqa: F811
+    achados = ferr.buscar_pagamentos(LITORAL, data_inicio=date(2026, 5, 1), data_fim=date(2026, 5, 10))
+    assert [p["protocolo"] for p in achados] == ["PAG-2026-000001"]
+
+
+def test_prompt_de_sistema_e_ferramentas_sao_fixos():
+    # nada variável no prefixo (senão o cache de prompt nunca acerta)
+    assert "{" not in SISTEMA and "2026-11" not in SISTEMA
+    nomes = [f["name"] for f in FERRAMENTAS]
+    assert nomes[-1] == "registrar_decisao" and len(set(nomes)) == len(nomes)
+    for f in FERRAMENTAS:  # exigência do modo estrito
+        assert f["input_schema"]["additionalProperties"] is False
+
+
+def test_custo_com_e_sem_cache():
+    uso = Uso(entrada=1_000_000, saida=1_000_000, cache_escrita=1_000_000, cache_leitura=1_000_000)
+    real, sem_cache = custo("claude-haiku-5-5", uso)
+    assert real == pytest.approx(0.10 + 0.50 + 0.125 + 0.01)
+    assert sem_cache == pytest.approx(3 * 0.10 + 0.50)
+    assert custo("modelo-desconhecido", uso) == (0.0, 0.0)
+
+
+# ---------------------------------------------------------------- adaptador Anthropic (SDK simulado)
+
+
+def test_requisicao_ao_sdk_da_anthropic(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "chave-de-teste")
+    cliente = ClienteAnthropic("claude-haiku-5-5")
+    enviados = []
+
+    def create(**kwargs):
+        enviados.append(kwargs)
+        bloco = SimpleNamespace(type="tool_use", id="t1", name="consultar_solicitante", input={})
+        uso = SimpleNamespace(input_tokens=50, output_tokens=10, cache_creation_input_tokens=0,
+                              cache_read_input_tokens=3000)
+        return SimpleNamespace(content=[bloco], stop_reason="tool_use", usage=uso)
+
+    monkeypatch.setattr(cliente.api.messages, "create", create)
+    conversa = cliente.nova_conversa(SISTEMA, FERRAMENTAS, "pedido")
+    turno = conversa.responder()
+    conversa.devolver([("t1", "consultar_solicitante", "{}", False)])
+
+    req = enviados[0]
+    assert req["model"] == "claude-haiku-5-5"
+    assert "temperature" not in req  # a versão de API 2026-10-21 recusa temperature
+    assert req["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert all(f["strict"] for f in req["tools"])
+    assert req["output_config"] == {"effort": "medium"}
+    assert turno.chamadas[0].nome == "consultar_solicitante" and turno.uso.cache_leitura == 3000
+    assert conversa.mensagens[-1]["content"][0] == {
+        "type": "tool_result", "tool_use_id": "t1", "content": "{}", "is_error": False}
+
+
+def test_recusa_do_modelo_vira_falha(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "chave-de-teste")
+    cliente = ClienteAnthropic("claude-haiku-5-5")
+    resposta = SimpleNamespace(content=[], stop_reason="refusal", usage=None)
+    monkeypatch.setattr(cliente.api.messages, "create", lambda **_: resposta)
+    with pytest.raises(FalhaDoModelo, match="refusal"):
+        cliente.nova_conversa(SISTEMA, FERRAMENTAS, "pedido").responder()
+
+
+def test_sem_credencial_interrompe_em_vez_de_escalar(monkeypatch):
+    from agente_comprovantes.llm.anthropic import SemCredencial
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    cliente = ClienteAnthropic("claude-haiku-5-5")
+
+    def create(**_):
+        raise TypeError("Could not resolve authentication method")
+
+    monkeypatch.setattr(cliente.api.messages, "create", create)
+    with pytest.raises(SemCredencial):
+        cliente.nova_conversa(SISTEMA, FERRAMENTAS, "pedido").responder()
+
+
+# ---------------------------------------------------------------- base atrasada
+
+
+def test_busca_vazia_perto_do_fim_da_base_garante_o_aviso_na_resposta(ferr):  # noqa: F811
+    ferr.info_base = {"pagamentos_ate": "2026-10-31", "atualizada_em": "2026-11-01T06:00:00"}
+    roteiro = [
+        [("consultar_solicitante", {}), ("extrair_campos", {})],
+        [("buscar_pagamentos", {"cnpj": LITORAL, "data": "2026-11-02"})],  # nada encontrado
+        [registrar("escalar", resposta="Olá, Camila! Encaminhei ao time financeiro, que vai retornar em breve.")],
+    ]
+    modelo = ModeloFalso(roteiro)
+    d = decidir_com_agente(pedido(texto="Comprovante da Litoral de 02/11/2026, por favor."), ferr, modelo)
+    assert d["acao"] == "escalar"
+    assert "pode ainda não ter chegado" in d["resposta_rascunho"] and "31/10/2026" in d["resposta_rascunho"]
+    assert d["rastro"]["resposta_substituida"] is True
+    assert "pagamentos até 2026-10-31" in modelo.texto_inicial  # o modelo recebe a data da base
+
+
+def test_busca_vazia_de_data_antiga_nao_ganha_aviso(ferr):  # noqa: F811
+    ferr.info_base = {"pagamentos_ate": "2026-10-31"}
+    resposta = "Olá, Camila! Encaminhei ao time financeiro, que vai retornar em breve."
+    roteiro = [
+        [("buscar_pagamentos", {"cnpj": LITORAL, "data": "2026-03-02"})],
+        [registrar("escalar", resposta=resposta)],
+    ]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["resposta_rascunho"] == resposta
