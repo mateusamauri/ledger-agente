@@ -1,0 +1,35 @@
+# Base do case e dados derivados: NUNCA commitar
+data/
+base_candidato/
+base_candidato.zip
+
+# Segredos
+.env
+.env.*
+!.env.example
+
+# Saídas pesadas (predicoes.csv é entregável e fica versionado)
+saida/*.parquet
+# rastros trazem texto dos pedidos (dados da base): ficam fora do git
+saida/rastros*.jsonl
+saida/avaliacao/
+saida/divergencias.csv
+saida/fila_humana.csv
+# saida/execucoes.jsonl só tem contagens e custo (sem texto de pedido): vai para o git
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Editor / sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

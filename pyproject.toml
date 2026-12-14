@@ -1,0 +1,46 @@
+[project]
+name = "agente-comprovantes"
+version = "0.1.0"
+description = "Agente com ferramentas que decide enviar, pedir_informacao ou escalar pedidos de comprovante (case Next AI · Grupo OLX)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic",
+    "duckdb",
+    "openpyxl",
+    "pyarrow",
+    "rapidfuzz",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+local = ["ollama"]
+demo = ["streamlit"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agente_comprovantes"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = ["integracao: lê a base real (lento, ~1 min)"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]  # linhas de dado reais nos casos de teste
