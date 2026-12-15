@@ -67,11 +67,11 @@ def ia():
     return chat.Motor(chat.CLAUDE, "Claude (falso)", True, modelo="falso")
 
 
-def registrar_decisao(acao, protocolo="", resposta="Olá! Pode informar o valor exato do pagamento?"):
-    return (
-        "registrar_decisao",
-        {"acao": acao, "protocolo": protocolo, "justificativa": "teste", "resposta": resposta},
-    )
+def registrar_decisao(acao, protocolo="", resposta="Olá! Pode informar o valor exato do pagamento?", criterio=None):
+    args = {"acao": acao, "protocolo": protocolo, "justificativa": "teste", "resposta": resposta}
+    if criterio is not None:
+        args["criterio"] = criterio
+    return ("registrar_decisao", args)
 
 
 # ---------------------------------------------------------------- motores
@@ -138,7 +138,7 @@ def test_pergunta_e_resposta_no_proprio_chat(base, regras):
     assert d1["acao"] == "pedir_informacao" and not conversa.encerrada
     assert "valor exato" in d1["resposta_rascunho"]
     d2 = chat.atender(conversa, demo.RESPOSTA_AMBIGUO, ferr, regras, agora=AGORA)
-    assert d2["acao"] == "enviar" and d2["protocolo"] == "PAG-2026-900001" and conversa.encerrada
+    assert d2["acao"] == "enviar" and d2["protocolo"] == "PAG-2026-900001" and not conversa.encerrada
     assert demo.PEDIDO_AMBIGUO in d2["rastro"]["texto"] and demo.RESPOSTA_AMBIGUO in d2["rastro"]["texto"]
 
 
@@ -332,12 +332,7 @@ CAIO = "caio.nunes@demo.example"  # Tech
 
 @pytest.mark.parametrize(
     "resposta, protocolo",
-    [
-        ("o mais recente", "PAG-2026-900002"),  # 18/11, o mais novo dos dois de novembro
-        ("o mais antigo", "PAG-2026-900001"),  # 03/11
-        ("foi em 03/11", "PAG-2026-900001"),
-        ("o valor foi 4.380,00", "PAG-2026-900001"),
-    ],
+    [("foi em 03/11", "PAG-2026-900001"), ("o valor foi 4.380,00", "PAG-2026-900001")],
 )
 def test_resposta_ao_pedir_completa_o_pedido_sem_vazar_rotulo(base, regras, resposta, protocolo):
     """O rótulo "Complemento:" que junta as mensagens nunca chega ao extrator."""
@@ -351,11 +346,30 @@ def test_resposta_ao_pedir_completa_o_pedido_sem_vazar_rotulo(base, regras, resp
     assert "fornecedor_citado=Brisa Gráfica Ltda," in extracao["resumo"]
 
 
+def test_regras_nao_interpretam_criterio_de_escolha(base, regras):
+    """A diferença entre regras e agente: "o mais recente" fica para a IA; as regras perguntam."""
+    _, ferr = base
+    conversa = chat.Conversa(BIA)
+    chat.atender(conversa, demo.PEDIDO_AMBIGUO, ferr, regras, agora=AGORA)
+    assert chat.atender(conversa, "o mais recente", ferr, regras, agora=AGORA)["acao"] == "pedir_informacao"
+
+
+def test_correcao_depois_do_envio_na_mesma_conversa(base, regras):
+    _, ferr = base
+    conversa = chat.Conversa(BIA)
+    chat.atender(conversa, demo.PEDIDO_AMBIGUO, ferr, regras, agora=AGORA)
+    d1 = chat.atender(conversa, "foi o de R$ 4.380,00", ferr, regras, agora=AGORA)
+    assert d1["protocolo"] == "PAG-2026-900001" and not conversa.encerrada
+    d2 = chat.atender(conversa, "não, foi o de 1.215,40", ferr, regras, agora=AGORA)
+    assert d2["acao"] == "enviar" and d2["protocolo"] == "PAG-2026-900002"  # o valor novo vale
+    assert conversa.encerrada  # 3 decisões: limite da conversa
+
+
 def test_modelo_falso_extrair_campos_le_so_o_texto_da_pessoa(base):
     _, ferr = base
     roteiro = _roteiro_ambiguo() + [
         [("extrair_campos", {})],
-        [("buscar_pagamentos", {"cnpj": BRISA, "ordem": "mais_recente"})],
+        [("buscar_pagamentos", {"cnpj": BRISA, "ordenar_por": "data", "sentido": "decrescente"})],
         [registrar_decisao("escalar")],
     ]
     modelo = ModeloFalso(roteiro)
@@ -364,49 +378,55 @@ def test_modelo_falso_extrair_campos_le_so_o_texto_da_pessoa(base):
     d = chat.atender(conversa, "o mais recente", ferr, ia(), modelo, AGORA)
     chamadas = d["rastro"]["chamadas"]
     campos = next(c["resposta"] for c in chamadas if c["ferramenta"] == "extrair_campos")
-    assert campos["fornecedor_citado"] == "Brisa Gráfica Ltda" and campos["ordem"] == "mais_recente"
+    assert campos["fornecedor_citado"] == "Brisa Gráfica Ltda"
     busca = next(c["resposta"] for c in chamadas if c["ferramenta"] == "buscar_pagamentos")
-    assert [p["protocolo"] for p in busca["pagamentos"]] == ["PAG-2026-900002"]
+    assert busca["total"] == 2
+    assert [p["protocolo"] for p in busca["pagamentos"]] == ["PAG-2026-900002", "PAG-2026-900001"]
+
+
+def _roteiro_criterio(ordenar_por, sentido, protocolo, criterio="critério do pedido"):
+    return [
+        [("consultar_solicitante", {}), ("identificar_fornecedor", {"nome_citado": "Brisa Gráfica Ltda"})],
+        [("buscar_pagamentos", {"cnpj": BRISA, "ordenar_por": ordenar_por, "sentido": sentido})],
+        [("checar_permissao", {"refs": [protocolo]})],
+        [registrar_decisao("enviar", protocolo, "texto qualquer", criterio=criterio)],
+    ]
 
 
 @pytest.mark.parametrize(
-    "ordem, palavra, protocolo",
-    [("mais_recente", "mais recente", "PAG-2026-900002"), ("mais_antigo", "mais antigo", "PAG-2026-900001")],
+    "palavra, ordenar_por, sentido, protocolo",
+    [
+        ("mais recente", "data", "decrescente", "PAG-2026-900002"),  # 18/11
+        ("mais antigo", "data", "crescente", "PAG-2026-900001"),  # 03/11
+        ("de maior valor", "valor", "decrescente", "PAG-2026-900001"),  # 4.380,00
+        ("de menor valor", "valor", "crescente", "PAG-2026-900002"),  # 1.215,40
+    ],
 )
-def test_modelo_falso_com_ordem_envia(base, ordem, palavra, protocolo):
+def test_modelo_falso_com_criterio_envia(base, palavra, ordenar_por, sentido, protocolo):
     _, ferr = base
-    pag = ferr.buscar_pagamentos(BRISA, ordem=ordem)[0]
-    assert pag["protocolo"] == protocolo
-    roteiro = [
-        [("consultar_solicitante", {}), ("identificar_fornecedor", {"nome_citado": "Brisa Gráfica Ltda"})],
-        [("buscar_pagamentos", {"cnpj": BRISA, "ordem": ordem})],
-        [("checar_permissao", {"refs": [protocolo]})],
-        [registrar_decisao("enviar", protocolo, "texto qualquer")],
-    ]
+    pag = next(p for p in ferr.buscar_pagamentos(BRISA) if p["protocolo"] == protocolo)
     texto = f"Me manda o comprovante do pagamento {palavra} da Brisa Gráfica Ltda?"
+    roteiro = _roteiro_criterio(ordenar_por, sentido, protocolo, f"o {palavra}")
     d = chat.atender(chat.Conversa(BIA), texto, ferr, ia(), ModeloFalso(roteiro), AGORA)
-    assert d["acao"] == "enviar" and d["protocolo"] == protocolo
+    assert d["acao"] == "enviar" and d["protocolo"] == protocolo and d["trava_acionada"] is False
     assert d["resposta_rascunho"] == rascunho_enviar("Bia Teixeira", pag)
+    assert f"Critério: o {palavra}" in d["justificativa"]
 
 
 @pytest.mark.parametrize("motor", ["regras", "ia"])
 @pytest.mark.parametrize(
-    "texto, ordem, protocolo",
+    "texto, sentido, protocolo",
     [
-        ("Preciso do último comprovante da Brisa Gráfica Ltda.", "mais_recente", "PAG-2026-900002"),
-        ("Preciso do primeiro comprovante da Brisa Gráfica Ltda.", "mais_antigo", "PAG-2026-900001"),
+        ("Preciso do último comprovante da Brisa Gráfica Ltda.", "decrescente", "PAG-2026-900002"),
+        ("Preciso do primeiro comprovante da Brisa Gráfica Ltda.", "crescente", "PAG-2026-900001"),
     ],
 )
-def test_ordem_de_outra_area_escala_com_texto_neutro(base, regras, motor, texto, ordem, protocolo):
+def test_criterio_de_outra_area_escala_com_texto_neutro(base, regras, motor, texto, sentido, protocolo):
     _, ferr = base
     if motor == "regras":
         d = chat.atender(chat.Conversa(CAIO), texto, ferr, regras, agora=AGORA)
     else:
-        roteiro = [
-            [("identificar_fornecedor", {"nome_citado": "Brisa Gráfica Ltda"})],
-            [("buscar_pagamentos", {"cnpj": BRISA, "ordem": ordem})],
-            [registrar_decisao("enviar", protocolo, "Segue!")],
-        ]
+        roteiro = _roteiro_criterio("data", sentido, protocolo)
         d = chat.atender(chat.Conversa(CAIO), texto, ferr, ia(), ModeloFalso(roteiro), AGORA)
     assert d["acao"] == "escalar" and chat.cartao(d) is None
     assert CONFERENCIA in d["resposta_rascunho"] and "Brisa" not in d["resposta_rascunho"]

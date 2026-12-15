@@ -149,6 +149,8 @@ function respostaDoLedger(r) {
   if (r.cartao) balao.append(cartaoDoComprovante(r.cartao));
   if (r.acao === "escalar") balao.append(el("p", "nota", "Registrado na fila do time financeiro."));
   if (r.encerrada) balao.append(el("p", "nota", "Atendimento encerrado. Escreva um novo pedido para começar outro."));
+  else if (r.acao === "enviar")
+    balao.append(el("p", "nota", "Não era este? Corrija aqui (ex.: “não, foi pix”). Para outro pedido, use Nova conversa."));
   if (r.como_decidi) {
     const det = comoDecidi(r.como_decidi, r.como_decidi.motor);
     det.classList.add("visao-interna");
@@ -201,7 +203,11 @@ async function enviar(evento) {
     espera.replaceWith(respostaDoLedger(r));
     if (r.encerrada) estado.conversa = null;
     if (r.base) mostrarBase(r.base);
-    caixa.placeholder = r.encerrada ? "Escreva um novo pedido…" : "Responda à pergunta acima…";
+    caixa.placeholder = r.encerrada
+      ? "Escreva um novo pedido…"
+      : r.acao === "enviar"
+        ? "Se não for este, corrija aqui…"
+        : "Responda à pergunta acima…";
     ajustarCaixa();
   } catch (e) {
     espera.replaceWith(erroDoLedger(e.message));

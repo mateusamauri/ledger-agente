@@ -114,16 +114,6 @@ PALAVRAS_DA_FRASE = {
 }
 
 
-# "o primeiro" / "o último" só contam como ordem se não abrem um período ou uma data
-# ("a primeira semana de março", "o último dia do mês", "primeiro de abril").
-_NAO_PERIODO = r"(?!\s+(?:semana|quinzena|dia|m[êe]s|trimestre|metade|de)\b)"
-_ORDENS = (
-    ("mais_recente", rf"\b(?:mais recente|mais nov[oa]|[úu]ltim[oa]{_NAO_PERIODO})\b"),
-    ("mais_antigo", rf"\b(?:mais antig[oa]|mais velh[oa]|primeir[oa]{_NAO_PERIODO})\b"),
-)
-_ORDENS = tuple((ordem, re.compile(padrao, re.IGNORECASE)) for ordem, padrao in _ORDENS)
-
-
 def extrair(texto: str) -> dict:
     """Extrai os campos do pedido. Cada regra apaga o trecho que leu de `resto`."""
     resto = texto
@@ -131,7 +121,7 @@ def extrair(texto: str) -> dict:
         "fornecedor_citado": None, "data": None, "data_texto": None, "mes": None,
         "valor_exato": None, "valor_aproximado": None, "valor_aproximado_tolerancia": None,
         "forma": None, "folha": False,
-        "referencia_relativa": None, "ordem": None,
+        "referencia_relativa": None,
     }
     motivos = []
 
@@ -198,17 +188,8 @@ def extrair(texto: str) -> dict:
         achados["referencia_relativa"] = m[1].lower()
         consumir(m)
 
-    # Ordem: "o mais recente / o último / o mais novo" e "o mais antigo / o primeiro / o mais
-    # velho" escolhem entre os pagamentos que batem com os outros filtros. Não é referência
-    # relativa ao dia do pedido (como "ontem"): não vira data.
-    # Busca no texto original (o "de abril" de "primeiro de abril" já pode ter sido consumido) e
-    # só aceita trecho ainda não consumido; as posições de `resto` são as mesmas do original.
-    for ordem, padrao in _ORDENS:
-        m = next((m for m in padrao.finditer(texto) if resto[m.start() : m.end()] == m[0]), None)
-        if m:
-            achados["ordem"] = ordem
-            consumir(m)
-            break
+    # Critérios de escolha ("o mais recente", "o maior", "o penúltimo"...) não são lidos aqui:
+    # interpretá-los é papel do agente com IA. As regras ficam só com data, valor e forma.
 
     # Fornecedor citado: primeira âncora seguida de um nome com maiúscula.
     if not achados["folha"]:
@@ -256,7 +237,7 @@ def _sobras(resto: str) -> list[str]:
 # campos que uma resposta da pessoa pode trazer e que valem mais que os do pedido original
 _COMPLEMENTAVEIS = (
     "data", "data_texto", "mes", "valor_exato", "valor_aproximado", "valor_aproximado_tolerancia",
-    "forma", "referencia_relativa", "ordem",
+    "forma", "referencia_relativa",
 )
 
 
@@ -265,12 +246,20 @@ def extrair_conversa(partes: list[str]) -> dict:
     às perguntas do Ledger). Cada mensagem é lida SOZINHA: nada de juntar os textos antes, senão
     um rótulo ou a quebra de linha entre eles vira parte do nome do fornecedor.
 
-    O original dá a base; cada resposta acrescenta o que trouxer (data, valor, forma, "o mais
-    recente", "o mais antigo"...). O fornecedor só vem de uma resposta se o original não citou nenhum.
+    O original dá a base; cada resposta acrescenta o que trouxer (data, valor, forma...), e a
+    resposta mais nova substitui o campo correspondente: "não, foi pix" troca a forma; "não, era
+    o de julho" troca o mês e apaga a data antiga; um valor exato apaga o aproximado e vice-versa.
+    O fornecedor só vem de uma resposta se o original não citou nenhum.
     """
     campos = extrair(partes[0]) if partes else extrair("")
     for parte in partes[1:]:
         novo = extrair(parte)
+        if novo["mes"] and not novo["data"]:  # só o mês: a data dita antes deixa de valer
+            campos["data"] = campos["data_texto"] = None
+        if novo["valor_exato"] is not None:
+            campos["valor_aproximado"] = campos["valor_aproximado_tolerancia"] = None
+        if novo["valor_aproximado"] is not None:
+            campos["valor_exato"] = None
         for k in _COMPLEMENTAVEIS:
             if novo[k] not in (None, False):
                 campos[k] = novo[k]

@@ -380,42 +380,67 @@ def test_trava_final_tambem_usa_o_texto_unico(ferr):
     assert d["resposta_rascunho"] == decidir(ferr, "PED-TEC", pedido["texto"])["resposta_rascunho"]
 
 
-# ---------------------------------------------------------------- ordem (mais recente / mais antigo)
+# ---------------------------------------------------------------- ordenação e conferência da escolha
 
 
-def _pag(prot, dia, confiavel=True):
-    from datetime import date as _d
+def _pag(prot, dia, valor=1000.0, confiavel=True):
+    return {"protocolo": prot, "arquivo": f"{prot}.xml", "linha": 1,
+            "data": date(2026, 9, dia) if dia else None, "valor": valor, "confiavel": confiavel}
 
-    return {"protocolo": prot, "data": _d(2026, 9, dia) if dia else None, "confiavel": confiavel}
+
+def test_ordenar_por_data_e_valor_com_vazios_no_fim():
+    from agente_comprovantes.ferramentas import ordenar
+
+    a, b, c = _pag("A", 10, 50.0), _pag("B", 25, None), _pag("C", None, 10.0)
+    d = _pag("D", 25, 70.0)
+    assert [p["protocolo"] for p in ordenar([a, b, c, d], "data", "decrescente")] == ["B", "D", "A", "C"]
+    assert [p["protocolo"] for p in ordenar([a, b, c, d], "data")] == ["A", "B", "D", "C"]
+    assert [p["protocolo"] for p in ordenar([a, b, c, d], "valor")] == ["C", "A", "D", "B"]
 
 
-A, B, C = _pag("A", 10), _pag("B", 25), _pag("C", 17)
+def test_buscar_pagamentos_ordena_e_recusa_ordem_desconhecida(ferr):
+    datas = [p["data"].day for p in ferr.buscar_pagamentos(LITORAL, ordenar_por="data", sentido="decrescente")]
+    assert datas == [20, 7]
+    valores = [p["valor"] for p in ferr.buscar_pagamentos(LITORAL, ordenar_por="valor")]
+    assert valores == [990.0, 2225.38]
+    with pytest.raises(ValueError):
+        ferr.buscar_pagamentos(LITORAL, ordenar_por="cc")
+    with pytest.raises(ValueError):
+        ferr.buscar_pagamentos(LITORAL, ordenar_por="data", sentido="aleatorio")
+
+
+A, B, C = _pag("A", 10, 500.0), _pag("B", 25, 900.0), _pag("C", 17, 700.0)
+
+
+def _escolha(achados, ordenar_por="data", sentido="decrescente", criterio="o mais recente"):
+    return {"achados": achados, "ordenar_por": ordenar_por, "sentido": sentido, "criterio": criterio}
 
 
 @pytest.mark.parametrize(
-    "ordem, achados, esperados",
+    "escolha, escolhido, problema",
     [
-        ("mais_recente", [A, B, C], ["B"]),  # o confiável mais recente
-        ("mais_antigo", [A, B, C], ["A"]),  # o confiável mais antigo
-        ("mais_recente", [A, B, _pag("D", 25)], ["B", "D"]),  # empate: os empatados
-        ("mais_antigo", [A, B, _pag("D", 10)], ["A", "D"]),
-        ("mais_recente", [A, B, _pag("X", 28, False)], ["B", "X"]),  # não confiável além do extremo volta
-        ("mais_antigo", [A, B, _pag("X", 3, False)], ["X", "A"]),
-        ("mais_recente", [A, B, _pag("X", 25, False)], ["B", "X"]),  # não confiável no extremo volta
-        ("mais_antigo", [A, B, _pag("X", 10, False)], ["A", "X"]),
-        ("mais_recente", [A, B, _pag("X", 3, False)], ["B"]),  # não confiável do outro lado não
-        ("mais_antigo", [A, B, _pag("X", 28, False)], ["A"]),
-        ("mais_recente", [A, B, _pag("S", None, False)], ["B"]),  # sem data: fora, como nos filtros
-        ("mais_antigo", [_pag("X", 3, False), _pag("Y", 9, False)], ["X"]),  # nenhum confiável: escala
-        ("mais_recente", [], []),
+        (_escolha([B]), B, None),  # um só pagamento: nada a conferir
+        (_escolha([A, B, C]), B, None),  # o mais recente
+        (_escolha([A, B, C], sentido="crescente", criterio="o mais antigo"), A, None),
+        (_escolha([A, B, C], criterio="o penúltimo"), C, None),  # 2º por data decrescente
+        (_escolha([A, B, C], "valor", "decrescente", "o maior"), B, None),
+        (_escolha([A, B, C], criterio=""), B, "sem registrar o critério"),
+        (_escolha([A, B, C], ordenar_por=None), B, "sem ordenação"),
+        (_escolha([A, B, _pag("X", 28, confiavel=False)]), B, "não confiável no extremo"),
+        (_escolha([A, B, _pag("X", 25, confiavel=False)]), B, "não confiável no extremo"),  # empate
+        (_escolha([A, B, _pag("X", 3, confiavel=False)]), B, None),  # do outro lado: não conta
+        (_escolha([A, B, _pag("S", None, confiavel=False)]), B, None),  # sem data: sem posição
+        (_escolha([A, B, _pag("D", 25)]), B, "empatado com o escolhido"),
+        (_escolha([A, B, _pag("Z", 12, 0.0, confiavel=False)], "valor", "crescente", "o menor"), A,
+         "não confiável no extremo"),
+        (_escolha([A, B, _pag("N", None)], criterio="o mais recente"), _pag("N", None), "não tem data"),
     ],
 )
-def test_no_extremo_da_ordem(ordem, achados, esperados):
-    from agente_comprovantes.ferramentas import _no_extremo
+def test_problemas_da_escolha(escolha, escolhido, problema):
+    from agente_comprovantes.politica import problemas_da_escolha
 
-    assert sorted(p["protocolo"] for p in _no_extremo(achados, ordem)) == sorted(esperados)
-
-
-def test_ordem_desconhecida_e_recusada(ferr):
-    with pytest.raises(ValueError):
-        ferr.buscar_pagamentos("99.000.000/0001-00", ordem="maior_valor")
+    problemas = problemas_da_escolha(escolha, escolhido)
+    if problema is None:
+        assert problemas == []
+    else:
+        assert any(problema in p for p in problemas), problemas

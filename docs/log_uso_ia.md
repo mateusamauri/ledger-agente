@@ -425,3 +425,66 @@ Registro de todo trecho relevante feito com ajuda de IA: o que foi pedido, o que
 - **O que saiu certo:** <preencher após revisar>
 - **Correções feitas por mim:** <preencher após revisar>
 - **Como validei:** `pytest` (296, com integração) e `ruff check`; comparação das regras com o `predicoes.csv` nos 7.800; teste real curto com o Haiku.
+
+### 2026-12-15 — Mais autonomia do agente para critérios de escolha (o código só verifica)
+- **Ferramenta/modelo:** Claude Code (Opus) implementando; teste real com claude-haiku-5-5.
+- **Pedido (meu):** em vez de ensinar frase a frase ("o mais recente", depois "o mais antigo"…), dar ao agente ferramentas gerais e um princípio. O modelo interpreta o critério; o código só verifica.
+- **O que mudou:**
+  - **Busca geral:** `buscar_pagamentos` aceita `ordenar_por` (data ou valor) e `sentido` (crescente ou decrescente).
+    - Devolve o total encontrado e até 15 pagamentos na ordem pedida, cada um com protocolo, data, valor, forma, confiável e CC.
+    - Não devolve nada da conta (nem o final) nem do código de barras.
+    - O parâmetro `ordem` (antes `mais_recente`) saiu.
+  - **Prompt:** as listas de frases deram lugar a um princípio. Se o pedido traz um critério de escolha (o mais recente, o maior, o penúltimo, o pix de julho…), o modelo o interpreta e o aplica com a busca: ordenação para critério de ordem, filtros para critério de filtro.
+    - Se o critério aponta um pagamento, o modelo envia e registra o critério.
+    - Se não deixa um só, pergunta.
+    - A regra "vários pagamentos → pedir_informacao" agora vale só quando o pedido não traz critério que desempate.
+  - **Verificação em código** (`politica.problemas_da_escolha`, chamada pela trava final). Quando o escolhido veio de uma busca com vários pagamentos:
+    - o critério precisa estar registrado e a busca precisa estar ordenada;
+    - nenhum registro não confiável pode vir antes do escolhido nessa ordem nem empatar com ele;
+    - nenhum outro pagamento pode empatar com o escolhido.
+    - A conferência usa a lista inteira da busca, não só os 15 que o modelo viu.
+    - Continuam valendo os itens de antes: pagamento vindo da busca, confiável, permitido; texto montado pelo código.
+    - O critério entra na justificativa ("Critério: o penúltimo: data decrescente, 2º").
+  - **Correção na conversa:** a resposta mais nova substitui o campo correspondente.
+    - "não, foi pix" troca a forma.
+    - "não, era o de julho" troca o mês e anula a data dita antes.
+    - Um valor exato anula o aproximado, e vice-versa.
+  - **As regras (sem IA)** ficam só com data, valor e forma, como você pediu: o extrator deixou de ler "o mais recente" e afins.
+- **Decisões do Claude Code para minha revisão:**
+  1. Depois de um `enviar`, a conversa do chat fica aberta para correção (é o que permite "o mais recente" e depois "não, foi pix"). Ela fecha ao escalar ou ao chegar a 3 decisões; outro pedido vai por "Nova conversa". A página mostra a dica.
+  2. Registros sem o campo da ordenação (data ou valor vazios) não têm posição na ordem e não contam como extremo. Sem isso, o caso esperado "não, foi pix" → PAG-2026-147920 escalaria por causa do PIX sem data PAG-2026-049096 (não confiável).
+  3. Toda escolha entre vários precisa de uma busca ordenada. Um critério de filtro ("o pix de julho") precisa deixar um único pagamento depois dos filtros.
+- **Achado no teste real:** na primeira rodada, o Haiku escolheu certo em 4 casos, mas não preencheu o campo `criterio`, que era opcional. A verificação em código bloqueou os 4 envios, como devia. Correção: `criterio` virou obrigatório em `registrar_decisao` (vazio quando não há escolha). Na segunda rodada, os 10 casos saíram certos.
+- **Teste real com o Haiku (base real, US$ 0,0238 na segunda rodada):**
+
+  | Caso | Resultado |
+  |---|---|
+  | Henrique + "o mais antigo" | **PAG-2026-006583** |
+  | Henrique + "o de maior valor" | **PAG-2026-065389** |
+  | Henrique + "o de menor valor" | escalar (o menor é PAG-2026-027096, R$ 0,00, não confiável) |
+  | Henrique + "o penúltimo" | **PAG-2026-126762** |
+  | Henrique + "o mais recente" e depois "não, foi pix" | PAG-2026-130757 e depois **PAG-2026-147920** |
+  | Livre: "segundo TED de agosto" | escalar (o 2º é PAG-2026-107931, não confiável) |
+  | Livre: "maior pix de setembro" | PAG-2026-121344 |
+  | Livre: Aline (Tech), "o mais recente" | escalar com texto neutro |
+  | Livre: "o pix de julho" (3 em julho) | pedir_informacao |
+  | Livre: "da semana passada" | escalar |
+
+  - As regras pedem informação nos casos com critério, como esperado.
+- **Testes com o modelo falso:**
+  - ordenação e vazios no fim;
+  - `problemas_da_escolha` em 14 situações;
+  - ordenação inválida;
+  - agente escolhendo com critério (mais recente, mais antigo, maior, penúltimo);
+  - bloqueio sem critério ou sem ordenação;
+  - correções na conversa;
+  - conversa aberta depois do envio;
+  - outra área escalando com texto neutro.
+  - Integração na base real com o modelo falso: os 5 casos esperados, e um modelo que "ignora" o registro de R$ 0,00 e escolhe o menor confiável é barrado pela trava.
+- **Avaliação nos 260 com o Haiku:** treino 200/200 (protocolo e arquivo 100/100); reescritos 59/60 (o erro restante é o mesmo PED-0602, "Panpa"); 0 envios indevidos, 0 travas, 0 falhas; US$ 0,249.
+- **7.800:**
+  - Regras com o código novo: 0 diferenças de ação, protocolo e arquivo em relação ao `predicoes.csv`.
+  - Agente novo (Haiku) nos 1.945 pedir_informacao (onde a liberdade nova atua) mais uma amostra de 150 enviar e 150 escalar: **2.245 de 2.245 com a mesma ação**; protocolo e arquivo iguais nos 150 enviar; 0 travas, 0 falhas; US$ 3,06, 48 min. Nenhum pedido dos 7.800 traz critério de escolha, e o agente não passou a escolher por conta própria onde antes perguntava.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` (305, com integração) e `ruff check`; `scripts/avaliar.py --agente claude-haiku-5-5`; regras nos 7.800; agente na amostra dos 7.800; teste real curto com o Haiku.

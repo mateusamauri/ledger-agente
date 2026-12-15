@@ -66,9 +66,11 @@ RESPOSTA_OK = (
 )
 
 
-def registrar(acao, protocolo="", resposta=RESPOSTA_OK, justificativa="teste"):
-    return ("registrar_decisao", {"acao": acao, "protocolo": protocolo, "justificativa": justificativa,
-                                  "resposta": resposta})
+def registrar(acao, protocolo="", resposta=RESPOSTA_OK, justificativa="teste", criterio=None):
+    args = {"acao": acao, "protocolo": protocolo, "justificativa": justificativa, "resposta": resposta}
+    if criterio is not None:
+        args["criterio"] = criterio
+    return ("registrar_decisao", args)
 
 
 ROTEIRO_ENVIO = [
@@ -102,7 +104,8 @@ def test_resultado_da_busca_nao_mostra_conta_nem_codigo_de_barras(ferr):  # noqa
     d = decidir_com_agente(pedido(), ferr, ModeloFalso(ROTEIRO_ENVIO))
     busca = next(c for c in d["rastro"]["chamadas"] if c["ferramenta"] == "buscar_pagamentos")
     pag = busca["resposta"]["pagamentos"][0]
-    assert pag["conta_final"] == "6315" and "conta_destino" not in pag and "codigo_barras" not in pag
+    assert set(pag) == {"ref", "protocolo", "data", "valor", "valor_formatado", "fornecedor", "cnpj",
+                        "centro_custo", "forma", "confiavel", "marcas"}  # nada da conta nem do boleto
 
 
 def test_folha_e_permissao_do_rh(ferr):  # noqa: F811
@@ -403,18 +406,62 @@ def test_texto_de_pedir_e_sempre_o_do_codigo_e_so_diz_o_que_falta(ferr):  # noqa
     assert d["rastro"]["decisao_do_modelo"]["resposta"] == do_modelo and d["rastro"]["resposta_substituida"]
 
 
-@pytest.mark.parametrize("ordem", ["mais_recente", "mais_antigo"])
-def test_buscar_pagamentos_aceita_ordem(ferr, ordem):  # noqa: F811
-    roteiro = [[("buscar_pagamentos", {"cnpj": LITORAL, "ordem": ordem})], [registrar("escalar")]]
+def test_busca_ordenada_traz_total_e_a_ordem_pedida(ferr):  # noqa: F811
+    roteiro = [[("buscar_pagamentos", {"cnpj": LITORAL, "ordenar_por": "data", "sentido": "decrescente"})],
+               [registrar("escalar")]]
     d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
-    busca = d["rastro"]["chamadas"][0]
-    assert busca["erro"] is False and busca["resposta"]["total"] >= 1
-    datas = {p["data"] for p in busca["resposta"]["pagamentos"]}
-    assert len(datas) == 1  # só a data mais recente (com os empatados)
-    assert 'ordem="mais_antigo"' in SISTEMA and "Ordem NÃO é referência relativa" in SISTEMA
+    busca = d["rastro"]["chamadas"][0]["resposta"]
+    assert busca["total"] == 2 and [p["data"] for p in busca["pagamentos"]] == ["2026-05-20", "2026-05-07"]
+    assert "ordenar_por" in SISTEMA and "CRITÉRIO DE ESCOLHA" in SISTEMA
+    assert "mais_recente" not in json.dumps(FERRAMENTAS)  # o parâmetro antigo saiu
 
 
-def test_ordem_invalida_volta_como_erro_de_ferramenta(ferr):  # noqa: F811
-    roteiro = [[("buscar_pagamentos", {"cnpj": LITORAL, "ordem": "maior_valor"})], [registrar("escalar")]]
+@pytest.mark.parametrize("args", [{"ordenar_por": "cc"}, {"ordenar_por": "data", "sentido": "aleatorio"}])
+def test_ordenacao_invalida_volta_como_erro_de_ferramenta(ferr, args):  # noqa: F811
+    roteiro = [[("buscar_pagamentos", {"cnpj": LITORAL, **args})], [registrar("escalar")]]
     d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
     assert d["rastro"]["chamadas"][0]["erro"] is True
+
+
+SEM_DATA = "Preciso do comprovante da Litoral Comunicação S.A."
+
+
+def _escolher(ordenar_por, sentido, protocolo, criterio):
+    busca = {"cnpj": LITORAL}
+    if ordenar_por:
+        busca |= {"ordenar_por": ordenar_por, "sentido": sentido}
+    return [
+        [("consultar_solicitante", {}), ("identificar_fornecedor", {"nome_citado": "Litoral Comunicação S.A."})],
+        [("buscar_pagamentos", busca)],
+        [("checar_permissao", {"refs": [protocolo]})],
+        [registrar("enviar", protocolo, criterio=criterio)],
+    ]
+
+
+@pytest.mark.parametrize(
+    "ordenar_por, sentido, protocolo, criterio",
+    [
+        ("data", "decrescente", "PAG-2026-000002", "o mais recente: data decrescente, 1º"),
+        ("data", "crescente", "PAG-2026-000001", "o mais antigo: data crescente, 1º"),
+        ("valor", "decrescente", "PAG-2026-000001", "o de maior valor: valor decrescente, 1º"),
+        ("data", "decrescente", "PAG-2026-000001", "o penúltimo: data decrescente, 2º"),
+    ],
+)
+def test_agente_escolhe_um_entre_varios_com_criterio(ferr, ordenar_por, sentido, protocolo, criterio):  # noqa: F811
+    d = decidir_com_agente(pedido(texto=SEM_DATA), ferr, ModeloFalso(_escolher(ordenar_por, sentido, protocolo, criterio)))
+    assert (d["acao"], d["protocolo"], d["trava_acionada"]) == ("enviar", protocolo, False)
+    assert f"Critério: {criterio}" in d["justificativa"]
+
+
+@pytest.mark.parametrize(
+    "ordenar_por, criterio, motivo",
+    [
+        ("data", "", "sem registrar o critério"),
+        (None, "o mais recente", "sem ordenação"),
+    ],
+)
+def test_escolha_entre_varios_sem_criterio_ou_sem_ordem_e_bloqueada(ferr, ordenar_por, criterio, motivo):  # noqa: F811
+    roteiro = _escolher(ordenar_por, "decrescente", "PAG-2026-000002", criterio)
+    d = decidir_com_agente(pedido(texto=SEM_DATA), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["trava_acionada"] is True and motivo in d["justificativa"]
+    assert "escolha" not in d  # a busca inteira não vaza para a decisão

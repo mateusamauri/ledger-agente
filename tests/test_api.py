@@ -108,7 +108,7 @@ def test_com_a_variavel_a_sessao_mostra_motores_sem_quebrar_quando_falta_algum(c
 def test_envio_com_cartao(caminhos):
     c = entrar(cliente(caminhos))
     r = mandar(c, conversa(c), demo.PEDIDO_ENVIO).json()
-    assert r["acao"] == "enviar" and r["encerrada"] is True
+    assert r["acao"] == "enviar" and r["encerrada"] is False  # aberta para correção ("não, foi pix")
     assert r["cartao"] == {
         "protocolo": "PAG-2026-900004",
         "fornecedor": "Delta Eventos ME",
@@ -130,6 +130,9 @@ def test_pedir_informacao_e_a_resposta_na_mesma_conversa(caminhos):
     assert "valor exato" in r1["resposta"]
     r2 = mandar(c, cid, demo.RESPOSTA_AMBIGUO).json()
     assert r2["acao"] == "enviar" and r2["cartao"]["protocolo"] == "PAG-2026-900001" and r2["volta"] == 2
+    r3 = mandar(c, cid, "não, foi o de 1.215,40").json()  # correção depois do envio
+    assert r3["acao"] == "enviar" and r3["cartao"]["protocolo"] == "PAG-2026-900002"
+    assert r3["volta"] == 3 and r3["encerrada"] is True  # 3 decisões: limite da conversa
     assert mandar(c, cid, "mais uma").status_code == 409  # encerrada: começa outra
 
 

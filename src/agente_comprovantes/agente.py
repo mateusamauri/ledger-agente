@@ -16,9 +16,8 @@ import json
 import time
 from datetime import date
 
-from .ferramentas import Ferramentas
+from .ferramentas import ORDENACOES, SENTIDOS, Ferramentas
 from .llm import FalhaDoModelo, Uso
-from .normalizacao import ultimos_digitos_conta
 from .pedidos import campos_de
 from .politica import ENVIAR, ESCALAR, PEDIR, o_que_falta, resposta_de_escalar, trava_final
 from .resposta import formatar_valor, rascunho_enviar, rascunho_pedir_informacao
@@ -45,11 +44,9 @@ ORDEM DE CHECAGEM (a primeira que se aplica decide)
    Solicitante de outra área -> escalar, antes de qualquer busca. Se for RH ou Finanças, busque
    com folha=true e o MÊS DE REFERÊNCIA da folha (não o mês em que o pedido foi feito).
 3. Pagamento citado só por referência relativa ao dia do pedido ("que saiu ontem", "de hoje",
-   "da semana passada"), sem data: escalar. Não converta em data.
-   Ordem NÃO é referência relativa: "o mais recente", "o último", "o mais novo" e "o mais
-   antigo", "o primeiro", "o mais velho" escolhem entre os pagamentos do fornecedor. Use
-   buscar_pagamentos com ordem="mais_recente" ou ordem="mais_antigo" (e os outros filtros que o
-   pedido afirma). "A primeira semana", "o último dia do mês" são período, não ordem.
+   "da semana passada", "do mês passado"), sem data: escalar. Não converta em data. Um critério
+   de escolha entre os pagamentos ("o mais recente", "o penúltimo", "o maior") NÃO é referência
+   ao dia do pedido: veja o passo 6.
 4. identificar_fornecedor com o nome citado.
    - confiança alta: use o CNPJ do primeiro candidato.
    - confiança baixa ou nenhum: escalar. Nunca escolha você um candidato de confiança baixa.
@@ -65,17 +62,34 @@ ORDEM DE CHECAGEM (a primeira que se aplica decide)
      "dezoito mil e pouco" = entre 18000 e 19000 (valor_aproximado 18500, tolerancia 500).
      Valores por extenso viram número.
    - forma (PIX, TED, BOLETO) se o pedido disser.
-   - ordem: "mais_recente" (o mais recente / o último / o mais novo) ou "mais_antigo" (o mais
-     antigo / o primeiro / o mais velho), se o pedido pedir.
+   - ordenar_por ("data" ou "valor") e sentido ("crescente" ou "decrescente") quando ordenar
+     ajuda a aplicar um critério do pedido.
+   A resposta traz o total encontrado e no máximo 15 pagamentos, na ordem pedida. Se o total for
+   maior, refine (filtros ou ordenação); nunca conclua nada sobre pagamentos que não viu.
 6. Com o resultado da busca:
    - nenhum pagamento -> escalar.
    - um pagamento: confiavel=false -> escalar. Senão checar_permissao: permitido -> enviar;
      não permitido -> escalar.
-   - vários pagamentos: checar_permissao em todos. Pelo menos um permitido -> pedir_informacao,
-     dizendo exatamente o que falta para achar o pagamento certo (data, valor exato, forma...).
-     Nenhum permitido -> escalar. Nunca escolha um entre vários por palpite.
-   - com ordem, se a resposta trouxer algum confiavel=false: escalar (não dá para garantir qual
-     é o pagamento pedido).
+   - vários pagamentos:
+     a) O pedido traz um CRITÉRIO DE ESCOLHA (o mais recente, o mais antigo, o maior, o menor, o
+        penúltimo, o pix de julho, o de uns 4 mil...)? Interprete-o você e aplique-o com a busca:
+        critério de ordem -> busca ordenada (o mais recente = data decrescente, 1º; o penúltimo =
+        data decrescente, 2º; o menor = valor crescente, 1º); critério de filtro -> refine os
+        filtros. Se o critério aponta UM pagamento: checar_permissao nele; permitido -> enviar,
+        com o critério no campo criterio de registrar_decisao (ex.: "o penúltimo: data
+        decrescente, 2º"); não permitido -> escalar.
+     b) Se um pagamento confiavel=false está no extremo do critério (antes do escolhido nessa
+        ordem) ou empatado com ele: escalar. Pagamentos sem o campo usado (data ou valor vazios)
+        não têm posição na ordem: não contam.
+     c) Sem critério no pedido, ou se o critério não deixa um único pagamento (empate; "o de
+        julho" com vários em julho): checar_permissao em todos. Pelo menos um permitido ->
+        pedir_informacao. Nenhum permitido -> escalar. Nunca escolha por palpite.
+   O código confere toda escolha entre vários: ela precisa vir de uma busca ordenada, com o
+   critério registrado, sem registro não confiável no extremo nem empate. Se não passar, escala.
+
+CONVERSA: o pedido pode trazer linhas "Complemento:", que são as respostas da pessoa, na ordem em
+que chegaram. Leia tudo como um pedido só; a resposta mais nova prevalece sobre o que contradiz
+("não, foi pix" troca a forma; "não, era o de julho" troca o mês e anula a data dita antes).
 
 A ferramenta extrair_campos dá a leitura do pedido por regras (fornecedor, data, valor...). Ela
 ajuda, mas pode errar ou deixar campos vazios quando o texto foge do padrão: confira com o texto.
@@ -134,8 +148,9 @@ FERRAMENTAS = [
         "name": "buscar_pagamentos",
         "description": (
             "Busca pagamentos na base tratada (duplicatas já resolvidas; a 2ª via prevalece). Use o CNPJ "
-            "vindo de identificar_fornecedor, ou folha=true com o mês de referência. Devolve também os "
-            "não confiáveis (confiavel=false). Use só os filtros que o pedido afirma."
+            "vindo de identificar_fornecedor, ou folha=true com o mês de referência. Devolve o total "
+            "encontrado e até 15 pagamentos (protocolo, data, valor, forma, confiavel...), na ordem "
+            "pedida; inclui os não confiáveis. Use só os filtros que o pedido afirma."
         ),
         "input_schema": {
             "type": "object",
@@ -150,14 +165,15 @@ FERRAMENTAS = [
                 "valor_aproximado": {"type": "number", "description": "Centro da faixa, em reais."},
                 "tolerancia": {"type": "number", "description": "Meia largura da faixa, em reais."},
                 "forma": {"type": "string", "enum": ["PIX", "TED", "BOLETO"]},
-                "ordem": {
+                "ordenar_por": {
                     "type": "string",
-                    "enum": ["mais_recente", "mais_antigo"],
-                    "description": (
-                        "'mais_recente' (o último, o mais novo) ou 'mais_antigo' (o primeiro, o mais "
-                        "velho): devolve só o confiável de data no extremo, entre os que batem com os "
-                        "filtros (empate: os empatados)."
-                    ),
+                    "enum": ["data", "valor"],
+                    "description": "Ordena a lista por data ou valor (vazios vão para o fim).",
+                },
+                "sentido": {
+                    "type": "string",
+                    "enum": ["crescente", "decrescente"],
+                    "description": "Sentido da ordenação; padrão crescente.",
                 },
             },
             "additionalProperties": False,
@@ -189,9 +205,17 @@ FERRAMENTAS = [
                     "description": "Para enviar: a ref do pagamento. Senão, vazio.",
                 },
                 "justificativa": {"type": "string", "description": "Para o time interno, curta."},
+                "criterio": {
+                    "type": "string",
+                    "description": (
+                        "Obrigatório ao enviar um entre vários pagamentos da busca: o critério do "
+                        "pedido e como foi aplicado (ex.: 'o penúltimo: data decrescente, 2º'). "
+                        "Sem isso o envio é bloqueado. Nos demais casos, vazio."
+                    ),
+                },
                 "resposta": {"type": "string", "description": "Texto ao solicitante, até 5 linhas."},
             },
-            "required": ["acao", "protocolo", "justificativa", "resposta"],
+            "required": ["acao", "protocolo", "criterio", "justificativa", "resposta"],
             "additionalProperties": False,
         },
     },
@@ -216,6 +240,7 @@ class Sessao:
         self.ferr = ferr
         self.solicitante = ferr.consultar_solicitante(pedido["id_pedido"])
         self.vistos: dict[str, dict] = {}  # ref -> pagamento completo
+        self.buscas: list[dict] = []  # cada busca: a lista inteira e a ordenação usada
         self.chamadas: list[dict] = []
 
     def executar(self, nome: str, args: dict) -> tuple[str, bool]:
@@ -258,11 +283,20 @@ class Sessao:
             raise ErroDeFerramenta("mes deve ser de 1 a 12")
         if not filtros.get("cnpj") and not filtros.get("folha"):
             raise ErroDeFerramenta("informe cnpj (de identificar_fornecedor) ou folha=true")
-        if filtros.get("ordem") not in (None, "mais_recente", "mais_antigo"):
-            raise ErroDeFerramenta('ordem deve ser "mais_recente" ou "mais_antigo"')
+        if filtros.get("ordenar_por") not in (None, *ORDENACOES):
+            raise ErroDeFerramenta('ordenar_por deve ser "data" ou "valor"')
+        if filtros.get("sentido") not in (None, *SENTIDOS):
+            raise ErroDeFerramenta('sentido deve ser "crescente" ou "decrescente"')
         if filtros.get("valor_aproximado") is not None and filtros.get("tolerancia") is None:
             raise ErroDeFerramenta("valor_aproximado precisa de tolerancia")
         achados = self.ferr.buscar_pagamentos(**filtros)
+        self.buscas.append(
+            {
+                "achados": achados,
+                "ordenar_por": filtros.get("ordenar_por"),
+                "sentido": filtros.get("sentido") or "crescente",
+            }
+        )
         resumos = []
         for pag in achados:
             ref = _ref(pag)
@@ -270,7 +304,10 @@ class Sessao:
             resumos.append(_resumo(ref, pag))
         resultado = {"total": len(achados), "pagamentos": resumos[:MAX_PAGAMENTOS_NA_RESPOSTA]}
         if len(achados) > MAX_PAGAMENTOS_NA_RESPOSTA:
-            resultado["aviso"] = f"mostrando {MAX_PAGAMENTOS_NA_RESPOSTA} de {len(achados)}"
+            resultado["aviso"] = (
+                f"mostrando os {MAX_PAGAMENTOS_NA_RESPOSTA} primeiros de {len(achados)}, na ordem da "
+                "busca; refine os filtros ou ordene para ver outros"
+            )
         return resultado
 
     def _checar_permissao(self, refs: list[str]) -> dict:
@@ -291,7 +328,8 @@ def _ref(pag: dict) -> str:
 
 
 def _resumo(ref: str, pag: dict) -> dict:
-    """O que o modelo vê de um pagamento. Sem conta completa e sem código de barras."""
+    """O que o modelo vê de um pagamento: protocolo, data, valor, forma, se é confiável e o CC.
+    Nada da conta nem do código de barras (o texto de envio é do código)."""
     return {
         "ref": ref,
         "protocolo": pag["protocolo"],
@@ -302,8 +340,6 @@ def _resumo(ref: str, pag: dict) -> dict:
         "cnpj": pag.get("cnpj"),
         "centro_custo": pag.get("cc"),
         "forma": pag.get("forma"),
-        "boleto": bool(pag.get("codigo_barras")) or pag.get("forma") == "BOLETO",
-        "conta_final": ultimos_digitos_conta(pag.get("conta_destino")),
         "confiavel": bool(pag.get("confiavel")),
         "marcas": list(pag.get("marcas") or []),
     }
@@ -422,13 +458,24 @@ def _montar_decisao(pedido: dict, sessao: Sessao, registro: dict, ferr: Ferramen
 
     if acao == ENVIAR:
         # o pagamento vem do que a busca devolveu, nunca do que o modelo escreveu
-        pag = sessao.vistos.get((registro.get("protocolo") or "").strip())
+        ref = (registro.get("protocolo") or "").strip()
+        pag = sessao.vistos.get(ref)
+        criterio = (registro.get("criterio") or "").strip()
+        if criterio:
+            justificativa = f"{justificativa} Critério: {criterio}".strip()
         # o texto de envio é sempre o do código (como no decisor por regras), montado do pagamento
         # da busca; o texto do modelo fica só no rastro (decisao_do_modelo)
         texto = rascunho_enviar(nome, pag) if pag and nome else resposta
         decisao = _decisao(pedido, ENVIAR, justificativa, texto, pag)
         decisao["resposta_substituida"] = resposta != texto
-        return trava_final(decisao, ferr, pedido)  # a mesma trava: permissão, confiança, protocolo
+        # a busca decisiva (a última em que o escolhido apareceu) vai para a trava, que confere a
+        # escolha entre vários (politica.problemas_da_escolha)
+        busca = next((b for b in reversed(sessao.buscas) if any(_ref(p) == ref for p in b["achados"])), None)
+        if busca:
+            decisao["escolha"] = {**busca, "criterio": criterio}
+        final = trava_final(decisao, ferr, pedido)  # a mesma trava: permissão, confiança, escolha
+        final.pop("escolha", None)
+        return final
 
     if acao not in (PEDIR, ESCALAR):
         return _decisao_de_falha(pedido, sessao, f"ação desconhecida '{acao}'")

@@ -151,8 +151,7 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
             folha=True,
             mes=pedido["mes"],
             valor_exato=pedido["valor_exato"],
-            ordem=pedido.get("ordem"),
-        )
+            )
         return _decidir_candidatos(pedido, solicitante, candidatos, ferr)
 
     if pedido["referencia_relativa"]:
@@ -187,7 +186,6 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
         valor_aproximado=pedido["valor_aproximado"],
         tolerancia=pedido["valor_aproximado_tolerancia"],
         forma=pedido["forma"],
-        ordem=pedido.get("ordem"),
     )
     return _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident)
 
@@ -203,17 +201,6 @@ def _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident=None) -> di
             identificacao=ident,
         )
 
-    if pedido.get("ordem") and len(candidatos) > 1 and not all(c["confiavel"] for c in candidatos):
-        # "o mais recente" / "o mais antigo", mas há registro não confiável no extremo da ordem:
-        # não dá para garantir qual é o pagamento pedido
-        return _escalar(
-            pedido,
-            solicitante,
-            f"Pedido do {pedido['ordem'].replace('_', ' ')}, mas há registro não confiável "
-            "no extremo da ordem.",
-            ferr,
-            identificacao=ident,
-        )
 
     if len(candidatos) == 1:
         pag = candidatos[0]
@@ -286,7 +273,8 @@ def trava_final(decisao: dict, ferr: Ferramentas, pedido: dict | None = None) ->
     """Última barreira, em código, antes de qualquer `enviar` (vale para regras e para a IA).
 
     Bloqueia (vira escalar) se: não há pagamento/protocolo/arquivo; o pagamento não é confiável;
-    a permissão, rechecada aqui do zero com a área do cadastro, falha; ou a resposta viola a política.
+    a permissão, rechecada aqui do zero com a área do cadastro, falha; a resposta viola a política;
+    ou (agente) a escolha entre vários pagamentos não se sustenta (problemas_da_escolha).
     """
     if decisao["acao"] != ENVIAR:
         return decisao
@@ -302,6 +290,8 @@ def trava_final(decisao: dict, ferr: Ferramentas, pedido: dict | None = None) ->
     elif pag and not checar_permissao(ferr.cad, solicitante["area"], pag)["permitido"]:
         problemas.append("sem permissão")
     problemas += validar_resposta(decisao["resposta_rascunho"], pag)
+    if pag and decisao.get("escolha"):
+        problemas += problemas_da_escolha(decisao["escolha"], pag)
     if problemas:
         pedido = pedido or ferr.pedidos.get(decisao["id_pedido"]) or {"id_pedido": decisao["id_pedido"]}
         bloqueada = _escalar(
@@ -313,6 +303,51 @@ def trava_final(decisao: dict, ferr: Ferramentas, pedido: dict | None = None) ->
         bloqueada["trava_acionada"] = True
         return bloqueada
     return decisao
+
+
+def problemas_da_escolha(escolha: dict, pag: dict) -> list[str]:
+    """Confere, em código, a escolha do agente entre os pagamentos da busca de onde ele veio.
+
+    `escolha` = a busca decisiva (a última em que o escolhido apareceu): `achados` (a lista
+    inteira, não só o que o modelo viu), `ordenar_por`, `sentido` e o `criterio` que o modelo
+    registrou. Se a busca devolveu um só pagamento, não há escolha a conferir. Com vários:
+    - o critério precisa estar registrado e a busca precisa estar ordenada (é a ordenação que
+      torna o critério verificável: "o mais recente" = o primeiro por data decrescente);
+    - nenhum registro não confiável pode vir antes do escolhido nessa ordem nem empatar com ele
+      (o extremo do critério seria duvidoso);
+    - nenhum outro pagamento pode empatar com o escolhido (o critério não deixaria um só).
+    Registros sem o campo da ordenação (data ou valor vazios) não têm posição e não contam.
+    """
+    achados = escolha.get("achados") or []
+    if len(achados) <= 1:
+        return []
+    n = len(achados)
+    if not (escolha.get("criterio") or "").strip():
+        return [f"escolheu um entre {n} pagamentos sem registrar o critério"]
+    campo = escolha.get("ordenar_por")
+    if campo not in ("data", "valor"):
+        return [f"escolheu um entre {n} pagamentos de uma busca sem ordenação"]
+    chave = pag.get(campo)
+    if chave is None:
+        return [f"o pagamento escolhido não tem {campo}: o critério não se aplica"]
+    decrescente = escolha.get("sentido") == "decrescente"
+    antes_ou_empate = [
+        p
+        for p in achados
+        if not _mesmo_registro(p, pag)
+        and p.get(campo) is not None
+        and (p[campo] >= chave if decrescente else p[campo] <= chave)
+    ]
+    problemas = []
+    if any(not p.get("confiavel") for p in antes_ou_empate):
+        problemas.append("registro não confiável no extremo do critério ou empatado com o escolhido")
+    if any(p[campo] == chave and p.get("confiavel") for p in antes_ou_empate):
+        problemas.append("outro pagamento empatado com o escolhido no critério")
+    return problemas
+
+
+def _mesmo_registro(p: dict, q: dict) -> bool:
+    return all(p.get(k) == q.get(k) for k in ("protocolo", "arquivo", "linha"))
 
 
 # ------------------------------------------------------------ montagem

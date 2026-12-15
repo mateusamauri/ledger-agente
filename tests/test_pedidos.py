@@ -125,10 +125,9 @@ HENRIQUE = "olá, preciso de um comprovante, de um pagamento via ted para Praça
 @pytest.mark.parametrize(
     "resposta, campo, valor",
     [
-        ("o mais recente", "ordem", "mais_recente"),
-        ("o mais antigo", "ordem", "mais_antigo"),
         ("foi em 19/08", "data", date(2026, 8, 19)),
         ("o valor foi 10.764,25", "valor_exato", 10764.25),
+        ("o mais recente", "fornecedor_citado", "Praça Logística ME"),  # critério: lido pelo agente
     ],
 )
 def test_resposta_da_pessoa_nao_vaza_para_o_fornecedor(resposta, campo, valor):
@@ -138,44 +137,35 @@ def test_resposta_da_pessoa_nao_vaza_para_o_fornecedor(resposta, campo, valor):
 
     c = extrair_conversa([HENRIQUE, resposta])
     assert c["fornecedor_citado"] == "Praça Logística ME" and c["forma"] == "TED"
-    assert c[campo] == valor and c["lido_por_regras"] is True
-
-
-def test_resposta_completa_o_pedido_sem_apagar_o_original():
-    from agente_comprovantes.pedidos import extrair_conversa
-
-    c = extrair_conversa(["Comprovante da Brisa Gráfica Ltda de março?", "foi em 19/08", "o mais recente"])
-    assert c["fornecedor_citado"] == "Brisa Gráfica Ltda"
-    assert c["data"] == date(2026, 8, 19) and c["mes"] == 8  # a data dita depois manda no mês
-    assert c["ordem"] == "mais_recente"
+    assert c[campo] == valor
 
 
 @pytest.mark.parametrize(
-    "texto, ordem",
+    "respostas, esperado",
     [
-        ("o mais recente da Brisa Gráfica Ltda", "mais_recente"),
-        ("o último pagamento da Brisa Gráfica Ltda", "mais_recente"),
-        ("o mais novo da Brisa Gráfica Ltda", "mais_recente"),
-        ("o mais antigo da Brisa Gráfica Ltda", "mais_antigo"),
-        ("o primeiro pagamento da Brisa Gráfica Ltda", "mais_antigo"),
-        ("o mais velho da Brisa Gráfica Ltda", "mais_antigo"),
-        ("a última TED pra Brisa Gráfica Ltda", "mais_recente"),
+        (["o mais recente", "não, foi pix"], {"forma": "PIX"}),
+        (["foi em 19/08", "não, era o de julho"], {"data": None, "mes": 7}),
+        (["foi em julho", "não, foi em 19/08"], {"data": date(2026, 8, 19), "mes": 8}),
+        (["o valor foi 10.764,25", "não, uns 4 mil"], {"valor_exato": None, "valor_aproximado": 4000.0}),
+        (["uns 4 mil", "foi 4.336,54"], {"valor_exato": 4336.54, "valor_aproximado": None}),
     ],
 )
-def test_ordem_nao_e_referencia_relativa(texto, ordem):
-    c = extrair(texto)
-    assert c["ordem"] == ordem and c["referencia_relativa"] is None and c["data"] is None
-    assert c["fornecedor_citado"] == "Brisa Gráfica Ltda"
+def test_resposta_mais_nova_substitui_o_campo(respostas, esperado):
+    from agente_comprovantes.pedidos import extrair_conversa
+
+    c = extrair_conversa([HENRIQUE, *respostas])
+    assert c["fornecedor_citado"] == "Praça Logística ME"
+    assert {k: c[k] for k in esperado} == esperado
 
 
 @pytest.mark.parametrize(
     "texto",
-    [
-        "pagamento da primeira semana de março da Brisa Gráfica Ltda",
-        "pagamento de primeiro de abril da Brisa Gráfica Ltda",
-        "pagamento do último dia do mês da Brisa Gráfica Ltda",
-        "pagamento da primeira quinzena de maio da Brisa Gráfica Ltda",
-    ],
+    ["o mais recente da Brisa Gráfica Ltda", "o penúltimo pagamento da Brisa Gráfica Ltda",
+     "o de maior valor da Brisa Gráfica Ltda", "o primeiro pagamento da Brisa Gráfica Ltda"],
 )
-def test_primeiro_e_ultimo_de_periodo_nao_sao_ordem(texto):
-    assert extrair(texto)["ordem"] is None
+def test_criterio_de_escolha_nao_e_lido_pelas_regras(texto):
+    """Interpretar critérios é papel do agente; as regras ficam com data, valor e forma."""
+    c = extrair(texto)
+    assert c["fornecedor_citado"] == "Brisa Gráfica Ltda"
+    assert c["data"] is None and c["mes"] is None and c["referencia_relativa"] is None
+    assert "ordem" not in c and "mais_recente" not in c

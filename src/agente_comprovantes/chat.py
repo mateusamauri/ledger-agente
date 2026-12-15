@@ -199,7 +199,9 @@ def atender(
     """Uma volta: junta a mensagem ao pedido e decide com o motor escolhido.
 
     Devolve a decisão do núcleo (mesmo formato do lote) com `rastro`. A conversa é encerrada
-    quando a decisão é enviar ou escalar.
+    quando a decisão é escalar (vai para a fila humana) ou quando chega a MAX_VOLTAS decisões.
+    Depois de um enviar ela continua aberta, para a pessoa corrigir ("não, foi pix"): a mensagem
+    nova entra no mesmo pedido e tudo é decidido e verificado de novo.
     """
     if conversa.encerrada:
         raise RuntimeError("conversa encerrada: comece outra")
@@ -220,7 +222,7 @@ def atender(
     conversa.voltas += 1
     if decisao["acao"] == PEDIR and conversa.voltas >= MAX_VOLTAS:
         decisao = _escalar_por_limite(decisao, pedido, solicitante, ferr)
-    conversa.encerrada = decisao["acao"] != PEDIR
+    conversa.encerrada = decisao["acao"] == ESCALAR or conversa.voltas >= MAX_VOLTAS
 
     r = decisao["rastro"]
     r.update(
@@ -438,7 +440,6 @@ def resumir(ferramenta: str, resposta, erro: bool = False) -> str:
             "forma",
             "folha",
             "referencia_relativa",
-            "ordem",
         )
         lidos = [f"{k}={resposta[k]}" for k in nomes if resposta.get(k) not in (None, False)]
         return ", ".join(lidos) or "nada lido por regras"
