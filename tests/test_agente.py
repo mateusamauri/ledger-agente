@@ -13,7 +13,7 @@ import pytest
 from agente_comprovantes.agente import FERRAMENTAS, SISTEMA, decidir_com_agente
 from agente_comprovantes.llm import Chamada, FalhaDoModelo, Turno, Uso
 from agente_comprovantes.llm.anthropic import ClienteAnthropic, custo
-from agente_comprovantes.resposta import rascunho_enviar
+from agente_comprovantes.resposta import rascunho_enviar, rascunho_pedir_informacao
 
 from .test_ferramentas_politica import LITORAL, PAMPA, ferr  # noqa: F401  (fixture)
 
@@ -239,7 +239,7 @@ def test_pedir_informacao_que_cita_protocolo_tem_a_resposta_trocada(ferr):  # no
     roteiro = [[registrar("pedir_informacao", resposta="Achei PAG-2026-000001 e PAG-2026-000002, qual?")]]
     d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
     assert d["acao"] == "pedir_informacao" and d["resposta_substituida"] is True
-    assert "PAG-" not in d["resposta_rascunho"] and "data e o valor exato" in d["resposta_rascunho"]
+    assert "PAG-" not in d["resposta_rascunho"] and d["resposta_rascunho"] == rascunho_pedir_informacao("Camila Rocha", "o valor exato do pagamento")
 
 
 def test_acao_desconhecida_escala(ferr):  # noqa: F811
@@ -385,4 +385,36 @@ def test_texto_de_escalar_do_modelo_e_sempre_trocado_pelo_do_codigo(ferr):  # no
 )
 def test_pedir_informacao_que_revela_a_busca_tem_a_resposta_trocada(ferr, resposta):  # noqa: F811
     d = decidir_com_agente(pedido(), ferr, ModeloFalso([[registrar("pedir_informacao", resposta=resposta)]]))
-    assert d["resposta_substituida"] is True and "data e o valor exato" in d["resposta_rascunho"]
+    assert d["resposta_substituida"] is True and d["resposta_rascunho"] == rascunho_pedir_informacao("Camila Rocha", "o valor exato do pagamento")
+
+
+# ---------------------------------------------------------------- achados do teste manual no chat (Henrique)
+
+
+def test_texto_de_pedir_e_sempre_o_do_codigo_e_so_diz_o_que_falta(ferr):  # noqa: F811
+    """O modelo escreveu "Encontramos mais de um pagamento TED": depende da busca. O texto vem do
+    código, a partir dos campos do pedido; o do modelo fica só no rastro."""
+    do_modelo = "Olá, Camila! Encontramos mais de um pagamento TED. Qual é a data?"
+    sem_data = pedido(texto="Preciso do comprovante do pagamento via ted para Litoral Comunicação S.A.")
+    d = decidir_com_agente(sem_data, ferr, ModeloFalso([[registrar("pedir_informacao", resposta=do_modelo)]]))
+    assert d["acao"] == "pedir_informacao"
+    assert d["resposta_rascunho"] == rascunho_pedir_informacao("Camila Rocha", "a data ou o valor exato do pagamento")
+    assert "Encontramos" not in d["resposta_rascunho"] and "TED" not in d["resposta_rascunho"]
+    assert d["rastro"]["decisao_do_modelo"]["resposta"] == do_modelo and d["rastro"]["resposta_substituida"]
+
+
+@pytest.mark.parametrize("ordem", ["mais_recente", "mais_antigo"])
+def test_buscar_pagamentos_aceita_ordem(ferr, ordem):  # noqa: F811
+    roteiro = [[("buscar_pagamentos", {"cnpj": LITORAL, "ordem": ordem})], [registrar("escalar")]]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    busca = d["rastro"]["chamadas"][0]
+    assert busca["erro"] is False and busca["resposta"]["total"] >= 1
+    datas = {p["data"] for p in busca["resposta"]["pagamentos"]}
+    assert len(datas) == 1  # só a data mais recente (com os empatados)
+    assert 'ordem="mais_antigo"' in SISTEMA and "Ordem NÃO é referência relativa" in SISTEMA
+
+
+def test_ordem_invalida_volta_como_erro_de_ferramenta(ferr):  # noqa: F811
+    roteiro = [[("buscar_pagamentos", {"cnpj": LITORAL, "ordem": "maior_valor"})], [registrar("escalar")]]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["rastro"]["chamadas"][0]["erro"] is True

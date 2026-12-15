@@ -19,9 +19,9 @@ from datetime import date
 from .ferramentas import Ferramentas
 from .llm import FalhaDoModelo, Uso
 from .normalizacao import ultimos_digitos_conta
-from .pedidos import extrair
-from .politica import ENVIAR, ESCALAR, PEDIR, resposta_de_escalar, trava_final
-from .resposta import formatar_valor, rascunho_enviar, rascunho_pedir_informacao, validar_sem_detalhes
+from .pedidos import campos_de
+from .politica import ENVIAR, ESCALAR, PEDIR, o_que_falta, resposta_de_escalar, trava_final
+from .resposta import formatar_valor, rascunho_enviar, rascunho_pedir_informacao
 
 MAX_TURNOS = 8  # chamadas ao modelo por pedido
 MAX_PAGAMENTOS_NA_RESPOSTA = 15  # a busca devolve no máximo isto ao modelo (e informa o total)
@@ -46,6 +46,10 @@ ORDEM DE CHECAGEM (a primeira que se aplica decide)
    com folha=true e o MÊS DE REFERÊNCIA da folha (não o mês em que o pedido foi feito).
 3. Pagamento citado só por referência relativa ao dia do pedido ("que saiu ontem", "de hoje",
    "da semana passada"), sem data: escalar. Não converta em data.
+   Ordem NÃO é referência relativa: "o mais recente", "o último", "o mais novo" e "o mais
+   antigo", "o primeiro", "o mais velho" escolhem entre os pagamentos do fornecedor. Use
+   buscar_pagamentos com ordem="mais_recente" ou ordem="mais_antigo" (e os outros filtros que o
+   pedido afirma). "A primeira semana", "o último dia do mês" são período, não ordem.
 4. identificar_fornecedor com o nome citado.
    - confiança alta: use o CNPJ do primeiro candidato.
    - confiança baixa ou nenhum: escalar. Nunca escolha você um candidato de confiança baixa.
@@ -61,6 +65,8 @@ ORDEM DE CHECAGEM (a primeira que se aplica decide)
      "dezoito mil e pouco" = entre 18000 e 19000 (valor_aproximado 18500, tolerancia 500).
      Valores por extenso viram número.
    - forma (PIX, TED, BOLETO) se o pedido disser.
+   - ordem: "mais_recente" (o mais recente / o último / o mais novo) ou "mais_antigo" (o mais
+     antigo / o primeiro / o mais velho), se o pedido pedir.
 6. Com o resultado da busca:
    - nenhum pagamento -> escalar.
    - um pagamento: confiavel=false -> escalar. Senão checar_permissao: permitido -> enviar;
@@ -68,6 +74,8 @@ ORDEM DE CHECAGEM (a primeira que se aplica decide)
    - vários pagamentos: checar_permissao em todos. Pelo menos um permitido -> pedir_informacao,
      dizendo exatamente o que falta para achar o pagamento certo (data, valor exato, forma...).
      Nenhum permitido -> escalar. Nunca escolha um entre vários por palpite.
+   - com ordem, se a resposta trouxer algum confiavel=false: escalar (não dá para garantir qual
+     é o pagamento pedido).
 
 A ferramenta extrair_campos dá a leitura do pedido por regras (fornecedor, data, valor...). Ela
 ajuda, mas pode errar ou deixar campos vazios quando o texto foge do padrão: confira com o texto.
@@ -77,15 +85,14 @@ linhas, tratando a pessoa pelo primeiro nome.
 - enviar: o texto final é montado pelo código a partir do pagamento escolhido (fornecedor, data,
   valor, protocolo e final da conta). Escreva só uma linha curta de saudação; o que importa é o
   protocolo certo.
-- pedir_informacao: diga exatamente o que falta (data, valor exato, forma...). Não diga quantos
-  pagamentos encontrou e não cite protocolos, datas, valores nem centros de custo dos pagamentos
-  encontrados: a pessoa pode não ter permissão para ver todos.
+- pedir_informacao: o texto final é montado pelo código, só com o que falta no pedido (data,
+  valor exato...). Nunca diga quantos pagamentos encontrou nem cite nada deles: a pessoa pode
+  não ter permissão para ver todos.
 - escalar: escreva só que o pedido foi encaminhado ao time financeiro, que vai retornar. Nunca
   explique o que a busca encontrou (nem "não achei", nem "é de outra área"): a diferença entre
   respostas revelaria se o pagamento existe. O texto final de escalar é montado pelo código, a
   partir de uma lista fechada de motivos que não dependem da busca.
-- A resposta de pedir e de escalar nunca cita protocolo, valor, data de pagamento ou centro de
-  custo; se citar, é trocada por um texto padrão.
+- Em resumo: os textos ao solicitante são do código; o seu fica só no registro interno.
 
 A justificativa é para o time interno: curta, dizendo o que pesou na decisão (ex.: "pagamento
 único, CC-MKT-01 é de Marketing, a área do solicitante")."""
@@ -143,6 +150,15 @@ FERRAMENTAS = [
                 "valor_aproximado": {"type": "number", "description": "Centro da faixa, em reais."},
                 "tolerancia": {"type": "number", "description": "Meia largura da faixa, em reais."},
                 "forma": {"type": "string", "enum": ["PIX", "TED", "BOLETO"]},
+                "ordem": {
+                    "type": "string",
+                    "enum": ["mais_recente", "mais_antigo"],
+                    "description": (
+                        "'mais_recente' (o último, o mais novo) ou 'mais_antigo' (o primeiro, o mais "
+                        "velho): devolve só o confiável de data no extremo, entre os que batem com os "
+                        "filtros (empate: os empatados)."
+                    ),
+                },
             },
             "additionalProperties": False,
         },
@@ -225,7 +241,7 @@ class Sessao:
         return {"cadastrado": True, "nome": self.solicitante["nome"], "area": self.solicitante["area"]}
 
     def _extrair_campos(self) -> dict:
-        campos = extrair(self.pedido["texto"])
+        campos = campos_de(self.pedido)  # conversa: cada mensagem lida sozinha
         return {k: (v.isoformat() if isinstance(v, date) else v) for k, v in campos.items()}
 
     def _identificar_fornecedor(self, nome_citado: str) -> dict:
@@ -242,6 +258,8 @@ class Sessao:
             raise ErroDeFerramenta("mes deve ser de 1 a 12")
         if not filtros.get("cnpj") and not filtros.get("folha"):
             raise ErroDeFerramenta("informe cnpj (de identificar_fornecedor) ou folha=true")
+        if filtros.get("ordem") not in (None, "mais_recente", "mais_antigo"):
+            raise ErroDeFerramenta('ordem deve ser "mais_recente" ou "mais_antigo"')
         if filtros.get("valor_aproximado") is not None and filtros.get("tolerancia") is None:
             raise ErroDeFerramenta("valor_aproximado precisa de tolerancia")
         achados = self.ferr.buscar_pagamentos(**filtros)
@@ -422,21 +440,12 @@ def _montar_decisao(pedido: dict, sessao: Sessao, registro: dict, ferr: Ferramen
         decisao["resposta_substituida"] = resposta != texto
         return decisao
 
-    # pedir_informacao: o texto do modelo, se não citar nada dos pagamentos encontrados
-    decisao = _decisao(pedido, PEDIR, justificativa, resposta, None)
-    if not resposta or validar_sem_detalhes(resposta, _data_da_base(ferr)):
-        decisao["resposta_rascunho"] = rascunho_pedir_informacao(nome, _FALTA_PADRAO)
-        decisao["resposta_substituida"] = True
+    # pedir_informacao: o texto é sempre o do código, dizendo só o que falta a partir dos campos do
+    # pedido (nunca do que a busca achou); o do modelo fica só no rastro
+    texto = rascunho_pedir_informacao(nome, o_que_falta(pedido))
+    decisao = _decisao(pedido, PEDIR, justificativa, texto, None)
+    decisao["resposta_substituida"] = resposta != texto
     return decisao
-
-
-_FALTA_PADRAO = "a data e o valor exato do pagamento"
-
-
-def _data_da_base(ferr: Ferramentas) -> str | None:
-    """pagamentos_ate em DD/MM/AAAA: a única data que uma resposta de pedir/escalar pode citar."""
-    ate = ferr.info_base.get("pagamentos_ate")
-    return date.fromisoformat(ate).strftime("%d/%m/%Y") if ate else None
 
 
 def _decisao(pedido, acao, justificativa, resposta, pagamento) -> dict:

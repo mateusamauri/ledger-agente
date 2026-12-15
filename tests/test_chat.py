@@ -14,7 +14,7 @@ from agente_comprovantes import chat, demo
 from agente_comprovantes.atualizacao import atualizar
 from agente_comprovantes.llm import Chamada, Turno, Uso
 from agente_comprovantes.llm.anthropic import custo
-from agente_comprovantes.resposta import rascunho_enviar
+from agente_comprovantes.resposta import CONFERENCIA, rascunho_enviar
 
 BIA = "bia.teixeira@demo.example"  # Marketing
 BRISA, CUME = "99.901.001/0001-00", "99.901.002/0001-00"
@@ -323,3 +323,90 @@ def test_limite_de_voltas_explica_o_motivo(base):
     for texto in (demo.PEDIDO_AMBIGUO, "não lembro", "acho que foi em novembro"):
         d = chat.atender(conversa, texto, ferr, ia(), modelo, AGORA)
     assert "ao longo da nossa conversa" in d["resposta_rascunho"]
+
+
+# ---------------------------------------------------------------- achados do teste manual (Henrique, Jurídico)
+
+CAIO = "caio.nunes@demo.example"  # Tech
+
+
+@pytest.mark.parametrize(
+    "resposta, protocolo",
+    [
+        ("o mais recente", "PAG-2026-900002"),  # 18/11, o mais novo dos dois de novembro
+        ("o mais antigo", "PAG-2026-900001"),  # 03/11
+        ("foi em 03/11", "PAG-2026-900001"),
+        ("o valor foi 4.380,00", "PAG-2026-900001"),
+    ],
+)
+def test_resposta_ao_pedir_completa_o_pedido_sem_vazar_rotulo(base, regras, resposta, protocolo):
+    """O rótulo "Complemento:" que junta as mensagens nunca chega ao extrator."""
+    _, ferr = base
+    conversa = chat.Conversa(BIA)
+    assert chat.atender(conversa, demo.PEDIDO_AMBIGUO, ferr, regras, agora=AGORA)["acao"] == "pedir_informacao"
+    d = chat.atender(conversa, resposta, ferr, regras, agora=AGORA)
+    assert d["acao"] == "enviar" and d["protocolo"] == protocolo
+    extracao = chat.passos(d["rastro"])[0]
+    assert extracao["ferramenta"] == "extrair_campos" and "Complemento" not in extracao["resumo"]
+    assert "fornecedor_citado=Brisa Gráfica Ltda," in extracao["resumo"]
+
+
+def test_modelo_falso_extrair_campos_le_so_o_texto_da_pessoa(base):
+    _, ferr = base
+    roteiro = _roteiro_ambiguo() + [
+        [("extrair_campos", {})],
+        [("buscar_pagamentos", {"cnpj": BRISA, "ordem": "mais_recente"})],
+        [registrar_decisao("escalar")],
+    ]
+    modelo = ModeloFalso(roteiro)
+    conversa = chat.Conversa(BIA)
+    chat.atender(conversa, demo.PEDIDO_AMBIGUO, ferr, ia(), modelo, AGORA)
+    d = chat.atender(conversa, "o mais recente", ferr, ia(), modelo, AGORA)
+    chamadas = d["rastro"]["chamadas"]
+    campos = next(c["resposta"] for c in chamadas if c["ferramenta"] == "extrair_campos")
+    assert campos["fornecedor_citado"] == "Brisa Gráfica Ltda" and campos["ordem"] == "mais_recente"
+    busca = next(c["resposta"] for c in chamadas if c["ferramenta"] == "buscar_pagamentos")
+    assert [p["protocolo"] for p in busca["pagamentos"]] == ["PAG-2026-900002"]
+
+
+@pytest.mark.parametrize(
+    "ordem, palavra, protocolo",
+    [("mais_recente", "mais recente", "PAG-2026-900002"), ("mais_antigo", "mais antigo", "PAG-2026-900001")],
+)
+def test_modelo_falso_com_ordem_envia(base, ordem, palavra, protocolo):
+    _, ferr = base
+    pag = ferr.buscar_pagamentos(BRISA, ordem=ordem)[0]
+    assert pag["protocolo"] == protocolo
+    roteiro = [
+        [("consultar_solicitante", {}), ("identificar_fornecedor", {"nome_citado": "Brisa Gráfica Ltda"})],
+        [("buscar_pagamentos", {"cnpj": BRISA, "ordem": ordem})],
+        [("checar_permissao", {"refs": [protocolo]})],
+        [registrar_decisao("enviar", protocolo, "texto qualquer")],
+    ]
+    texto = f"Me manda o comprovante do pagamento {palavra} da Brisa Gráfica Ltda?"
+    d = chat.atender(chat.Conversa(BIA), texto, ferr, ia(), ModeloFalso(roteiro), AGORA)
+    assert d["acao"] == "enviar" and d["protocolo"] == protocolo
+    assert d["resposta_rascunho"] == rascunho_enviar("Bia Teixeira", pag)
+
+
+@pytest.mark.parametrize("motor", ["regras", "ia"])
+@pytest.mark.parametrize(
+    "texto, ordem, protocolo",
+    [
+        ("Preciso do último comprovante da Brisa Gráfica Ltda.", "mais_recente", "PAG-2026-900002"),
+        ("Preciso do primeiro comprovante da Brisa Gráfica Ltda.", "mais_antigo", "PAG-2026-900001"),
+    ],
+)
+def test_ordem_de_outra_area_escala_com_texto_neutro(base, regras, motor, texto, ordem, protocolo):
+    _, ferr = base
+    if motor == "regras":
+        d = chat.atender(chat.Conversa(CAIO), texto, ferr, regras, agora=AGORA)
+    else:
+        roteiro = [
+            [("identificar_fornecedor", {"nome_citado": "Brisa Gráfica Ltda"})],
+            [("buscar_pagamentos", {"cnpj": BRISA, "ordem": ordem})],
+            [registrar_decisao("enviar", protocolo, "Segue!")],
+        ]
+        d = chat.atender(chat.Conversa(CAIO), texto, ferr, ia(), ModeloFalso(roteiro), AGORA)
+    assert d["acao"] == "escalar" and chat.cartao(d) is None
+    assert CONFERENCIA in d["resposta_rascunho"] and "Brisa" not in d["resposta_rascunho"]

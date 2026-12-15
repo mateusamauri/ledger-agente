@@ -31,7 +31,7 @@ depende só da data pedida: aparece achando ou não o pagamento.
 from datetime import date, timedelta
 
 from .ferramentas import AREAS_FOLHA, Ferramentas, checar_permissao
-from .pedidos import extrair
+from .pedidos import campos_de
 from .resposta import (
     rascunho_enviar,
     rascunho_escalar,
@@ -86,7 +86,7 @@ def _data_do_pedido(pedido: dict) -> date | None:
 
 def campos_do_pedido(pedido: dict) -> dict:
     """Os campos lidos do texto do pedido: os já extraídos (decisor por regras) ou extraídos agora."""
-    return pedido if "fornecedor_citado" in pedido else extrair(pedido.get("texto") or "")
+    return pedido if "fornecedor_citado" in pedido else campos_de(pedido)
 
 
 def motivo_publico(campos: dict, area: str | None, ferr: Ferramentas) -> str | None:
@@ -147,7 +147,12 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
         if area not in AREAS_FOLHA:
             motivo = f"Folha: solicitante é de {area}, não de RH ou Finanças."
             return _escalar(pedido, solicitante, motivo, ferr)
-        candidatos = ferr.buscar_pagamentos(folha=True, mes=pedido["mes"], valor_exato=pedido["valor_exato"])
+        candidatos = ferr.buscar_pagamentos(
+            folha=True,
+            mes=pedido["mes"],
+            valor_exato=pedido["valor_exato"],
+            ordem=pedido.get("ordem"),
+        )
         return _decidir_candidatos(pedido, solicitante, candidatos, ferr)
 
     if pedido["referencia_relativa"]:
@@ -182,6 +187,7 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
         valor_aproximado=pedido["valor_aproximado"],
         tolerancia=pedido["valor_aproximado_tolerancia"],
         forma=pedido["forma"],
+        ordem=pedido.get("ordem"),
     )
     return _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident)
 
@@ -193,6 +199,18 @@ def _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident=None) -> di
             pedido,
             solicitante,
             "Nenhum comprovante correspondente nos arquivos.",
+            ferr,
+            identificacao=ident,
+        )
+
+    if pedido.get("ordem") and len(candidatos) > 1 and not all(c["confiavel"] for c in candidatos):
+        # "o mais recente" / "o mais antigo", mas há registro não confiável no extremo da ordem:
+        # não dá para garantir qual é o pagamento pedido
+        return _escalar(
+            pedido,
+            solicitante,
+            f"Pedido do {pedido['ordem'].replace('_', ' ')}, mas há registro não confiável "
+            "no extremo da ordem.",
             ferr,
             identificacao=ident,
         )
@@ -239,7 +257,7 @@ def _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident=None) -> di
             ferr,
             identificacao=ident,
         )
-    falta = _o_que_falta(pedido)
+    falta = o_que_falta(pedido)
     return _decisao(
         pedido,
         PEDIR,
@@ -251,7 +269,9 @@ def _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident=None) -> di
     )
 
 
-def _o_que_falta(pedido: dict) -> str:
+def o_que_falta(pedido: dict) -> str:
+    """O que pedir à pessoa, decidido SÓ pelos campos do pedido (nunca pelo que a busca achou)."""
+    pedido = campos_do_pedido(pedido)
     if pedido["data"] is None and pedido["valor_exato"] is None:
         return "a data ou o valor exato do pagamento"
     if pedido["data"] is None:

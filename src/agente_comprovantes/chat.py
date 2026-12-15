@@ -29,7 +29,7 @@ from .agente import MAX_PAGAMENTOS_NA_RESPOSTA, _ref, _resumo, decidir_com_agent
 from .cadastro import carregar_cadastro
 from .ferramentas import Ferramentas
 from .normalizacao import ultimos_digitos_conta
-from .pedidos import extrair
+from .pedidos import campos_de, extrair_conversa
 from .politica import ENVIAR, ESCALAR, PEDIR, decidir_por_regras, resposta_de_escalar
 from .resposta import formatar_valor
 
@@ -166,22 +166,25 @@ class Conversa:
     encerrada: bool = False
 
     def texto(self) -> str:
-        """O pedido original e as respostas da pessoa juntos, como um único pedido."""
+        """O pedido original e as respostas da pessoa num texto só, para o modelo e o rastro.
+        Os campos NUNCA são extraídos deste texto (o rótulo vazaria para o nome do fornecedor):
+        a extração lê cada mensagem sozinha (pedidos.extrair_conversa)."""
         partes = self.mensagens[:1] + [f"Complemento: {m}" for m in self.mensagens[1:]]
         return "\n".join(partes)
 
 
 def montar_pedido(conversa: Conversa, agora: datetime | None = None) -> dict:
-    """O pedido no mesmo formato do lote (pedidos.ler_pedidos), com os campos extraídos."""
-    texto = conversa.texto()
+    """O pedido no mesmo formato do lote (pedidos.ler_pedidos), com os campos extraídos de cada
+    mensagem separadamente (`partes`)."""
     return {
         "id_pedido": conversa.id_pedido,
         "canal": "chat",
         "data_hora": agora or datetime.now().replace(microsecond=0),
         "solicitante": None,  # preenchido pelo cadastro na decisão
         "email": conversa.email,
-        "texto": texto,
-        **extrair(texto),
+        "texto": conversa.texto(),
+        "partes": list(conversa.mensagens),
+        **extrair_conversa(conversa.mensagens),
     }
 
 
@@ -321,7 +324,7 @@ class _Gravador:
 def _decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
     inicio = time.perf_counter()
     gravador = _Gravador(ferr)
-    campos = {k: (v.isoformat() if isinstance(v, date) else v) for k, v in extrair(pedido["texto"]).items()}
+    campos = {k: (v.isoformat() if isinstance(v, date) else v) for k, v in campos_de(pedido).items()}
     gravador.anotar("extrair_campos", {}, campos)
     decisao = decidir_por_regras(pedido, gravador)
     decisao["rastro"] = {
@@ -435,6 +438,7 @@ def resumir(ferramenta: str, resposta, erro: bool = False) -> str:
             "forma",
             "folha",
             "referencia_relativa",
+            "ordem",
         )
         lidos = [f"{k}={resposta[k]}" for k in nomes if resposta.get(k) not in (None, False)]
         return ", ".join(lidos) or "nada lido por regras"

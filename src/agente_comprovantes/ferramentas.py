@@ -170,13 +170,20 @@ class Ferramentas:
         tolerancia: float | None = None,
         forma: str | None = None,
         folha: bool = False,
+        ordem: str | None = None,
     ) -> list[dict]:
         """Pagamentos da base deduplicada que atendem aos filtros informados.
 
         Intervalo (data_inicio/data_fim) serve para "semana do dia 10", "início de março"...
         Folha: busca pelo CC-RH-02 ou pelo CNPJ da folha e pelo mês de referência.
         Devolve também os não confiáveis (campo `confiavel`); quem decide é a política.
+        ordem ("mais_recente" ou "mais_antigo"): entre os que batem com os filtros, só o confiável
+        da data no extremo pedido (empate de data: todos os empatados). Se algum NÃO confiável
+        está no extremo ou além dele, volta junto: aí não dá para garantir qual é o pagamento
+        pedido, e a política escala. Registros sem data válida não entram.
         """
+        if ordem is not None and ordem not in ORDENS:
+            raise ValueError(f"ordem deve ser uma de {ORDENS}")
         condicoes, params = [], []
         if folha:
             condicoes.append("(cnpj = ? OR cc = ?)")
@@ -212,7 +219,8 @@ class Ferramentas:
             cursor = self.db.execute(sql, params)
             colunas = [c[0] for c in cursor.description]
             linhas = cursor.fetchall()
-        return [dict(zip(colunas, linha, strict=True)) for linha in linhas]
+        achados = [dict(zip(colunas, linha, strict=True)) for linha in linhas]
+        return _no_extremo(achados, ordem) if ordem else achados
 
     # ------------------------------------------------------------ 3. consultar_solicitante
 
@@ -261,6 +269,25 @@ def checar_permissao(cad: Cadastro, area: str | None, pagamento: dict) -> dict:
 
 
 # ------------------------------------------------------------ auxiliares
+
+
+ORDENS = ("mais_recente", "mais_antigo")
+
+
+def _no_extremo(achados: list[dict], ordem: str) -> list[dict]:
+    """Os confiáveis da data no extremo da ordem (a mais nova ou a mais velha), mais os não
+    confiáveis com data igual ou além desse extremo."""
+    datadas = [p for p in achados if p.get("data")]
+    if not datadas:
+        return []
+    extremo = max if ordem == "mais_recente" else min
+    confiaveis = [p["data"] for p in datadas if p["confiavel"]]
+    # sem nenhum confiável, a referência é o extremo de todos (e a política escala)
+    alvo = extremo(confiaveis) if confiaveis else extremo(p["data"] for p in datadas)
+    # confiáveis não passam do alvo; os não confiáveis só voltam se estiverem nele ou além dele
+    if ordem == "mais_recente":
+        return [p for p in datadas if p["data"] >= alvo]
+    return [p for p in datadas if p["data"] <= alvo]
 
 
 def _cand(ref: dict, nota_palavra: float, nota_nome: float) -> dict:

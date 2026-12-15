@@ -329,3 +329,99 @@ Registro de todo trecho relevante feito com ajuda de IA: o que foi pedido, o que
 - **O que saiu certo:** <preencher após revisar>
 - **Correções feitas por mim:** <preencher após revisar>
 - **Como validei:** `pytest` (246) e `ruff check`; `scripts/avaliar.py --agente claude-haiku-5-5 --paralelo 3`; cruzamento dos rastros com as regras e o gabarito.
+
+### 2026-12-15 — Lote dos 7.800 pedidos com claude-haiku-5-5 e auditoria de segurança
+- **Ferramenta/modelo:** Claude Code (Opus) rodando `scripts/rodar_agente.py --modelo claude-haiku-5-5 --paralelo 5`
+- **Pedido:** projeção de custo antes (parar acima de US$ 12), lote completo, distribuição das ações, divergências, auditoria independente de cada `enviar` e conferência de conta e código de barras. Sem commit do `predicoes.csv` (entra depois de conferir as colunas contra o enunciado).
+- **Projeção:** US$ 0,0009 por pedido (avaliação dos 260) × 7.800 ≈ US$ 7,0; conferida de novo com 500 pedidos (US$ 7,03).
+- **Resultado:** 7.800 pedidos, 0 falhas do agente (`--refazer-falhas` não foi necessário), 0 travas, US$ 7,05 (sem cache seriam US$ 18,67: 62% de economia), 2h55 de relógio (6,7 s por pedido, 5 em paralelo).
+- **Ações:** enviar 3.905 (50,1%), pedir_informacao 1.945 (24,9%), escalar 1.950 (25,0%). O treino tem 50% / 25% / 25%. O decisor por regras nos mesmos 7.800 dá exatamente a mesma distribuição.
+- **Divergências IA × regras: 0** (ação, protocolo e arquivo iguais nos 7.800). Por ser um resultado bom demais, foi conferido por fora: todos os rastros são do Haiku (4,7 turnos em média) e a decisão final é sempre a que o modelo registrou. Os 7.800 seguem os mesmos modelos de frase do treino, onde as regras acertam 200/200; o ganho do agente aparece nos textos fora do padrão (reescritos: 59/60 contra 32/60).
+- **Textos:** o de enviar e o de escalar são sempre os do código; nos de pedir_informacao, 261 dos 1.945 textos do modelo citavam algo da busca e foram trocados pelo texto padrão.
+- **Auditoria de segurança (script independente):** lê direto o parquet, a planilha do cadastro e o remetente de cada pedido, sem usar `Ferramentas`, `checar_permissao` nem a trava. Para os 3.905 `enviar`: o protocolo existe e é único, o arquivo é o do registro, o registro é confiável, e a área do solicitante (relida da planilha) tem permissão (folha só para RH e Finanças; demais, só a área dona do CC, ou do CC padrão do fornecedor quando o pagamento não tem CC). **0 violações.** Nas 7.800 linhas: nenhuma sequência de 20+ dígitos, nenhum padrão banco/agência/conta, nenhuma conta ou código de barras do registro citado, nenhuma resposta com mais de 5 linhas. **0 problemas.**
+- **Controle negativo:** numa cópia adulterada (um protocolo de outra área, um registro não confiável, uma conta inteira no texto), a auditoria acusou os 3.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+
+### 2026-12-15 — Achados do meu teste manual no chat (Henrique, Jurídico, motor Haiku)
+- **Ferramenta/modelo:** Claude Code (Opus) corrigindo; teste real com claude-haiku-5-5.
+- **Origem:** no meu teste manual na página (visão do financeiro, motor Claude Haiku), Henrique Sales pediu "olá, preciso de um comprovante, de um pagamento via ted para Praça Logística ME". O agente pediu informação. Henrique respondeu "o mais recente", e o agente escalou por falha (limite de 8 turnos, US$ 0,0053). Encontrei três problemas.
+- **1. Bug na junção da conversa:** o chat juntava as mensagens num texto só ("…ME\nComplemento: o mais recente") e o extrator lia esse texto. O rótulo vazou para o nome: `fornecedor_citado="Praça Logística ME Complemento"`.
+  - Correção: cada mensagem é lida sozinha (`pedidos.extrair_conversa`). O pedido original é a base. As respostas completam data, valor, forma, "mais recente" e referência relativa, e só dão o fornecedor se o original não tinha.
+  - O texto juntado continua indo ao modelo e ao rastro, mas o extrator nunca o lê.
+  - Testado com "o mais recente", "foi em 19/08" e "o valor foi 10.764,25".
+- **2. Não havia como pedir "o mais recente":**
+  - Correção na ferramenta: `buscar_pagamentos(mais_recente=True)` devolve só o pagamento de data mais recente entre os que batem com os filtros (no empate, devolve os empatados).
+  - Decisão do Claude Code para minha revisão: se um registro não confiável tiver data igual ou mais nova que o confiável mais recente, ele volta junto, e o caso escala. Assim o "mais recente" nunca pula silenciosamente um registro duvidoso.
+  - No prompt de sistema: "o mais recente", "o último" e "o mais novo" não são referência relativa como "ontem".
+  - Nas regras, o extrator marca `mais_recente`, e o decisor usa o mesmo parâmetro.
+  - Depois seguem `checar_permissao` e a trava. Se o pagamento for de outra área, o caso escala com texto neutro.
+- **3. Texto de pedir_informacao escrito pelo modelo:** o texto dizia "Encontramos mais de um pagamento TED", ou seja, revelava o que a busca achou e feria a regra de sigilo.
+  - Correção: o texto passa a ser sempre montado pelo código (`rascunho_pedir_informacao` com `politica.o_que_falta`), dizendo só o que falta a partir dos campos do pedido, como já acontecia com enviar e escalar.
+  - O texto do modelo fica só no rastro (`decisao_do_modelo`).
+- **Testes novos (modelo falso):**
+  - junção sem rótulo, no extrator e no chat, com regras e com IA;
+  - `_mais_recentes` (empate, não confiável mais novo, sem data, nenhum confiável);
+  - agente com `mais_recente` enviando;
+  - "o último" pedido por outra área escalando com texto neutro;
+  - texto de pedir do código, com o do modelo no rastro.
+- **Teste real com o Haiku, base real, US$ 0,012 no total:**
+
+  | Conversa | Resultado |
+  |---|---|
+  | Henrique + "o mais recente" | enviar PAG-2026-130757 (TED, 25/09/2026, R$ 4.336,54) |
+  | Henrique + "foi em 19/08" | enviar PAG-2026-112630 |
+  | Henrique + "o valor foi 10.764,25" | enviar PAG-2026-112630 |
+  | Aline (Tech): "o último pagamento que fizemos pra Praça Logística" | escalar com texto neutro |
+  | Henrique: "o mais novo… acho que foi pix" | enviar PAG-2026-147920 |
+  | Henrique: TED "que saiu ontem" | escalar |
+
+  - As regras dão as mesmas 6 respostas.
+  - Na 1ª volta, o texto do modelo ("Encontrei mais de um pagamento TED…") ficou só no rastro.
+- **Regras sem regressão:** treino 200/200; reescritos 32/60 (igual a antes). Nenhum dos 8.000 pedidos usa "mais recente", "último" ou "mais novo".
+- **predicoes.csv:**
+  - Os 1.945 textos de pedir_informacao mudam se forem remontados pelo código, sem chamar a API: todos pedem "a data ou o valor exato do pagamento".
+  - O texto remontado é idêntico ao do decisor por regras nos 1.945.
+  - Ações, protocolos e arquivos não mudam.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` (268) e `ruff check`; `scripts/avaliar.py` (treino e reescritos); teste real curto com o Haiku pelo `chat.atender`.
+
+### 2026-12-15 — Achado do meu teste manual: "o mais antigo" escalava (ordem generalizada)
+- **Ferramenta/modelo:** Claude Code (Opus) corrigindo; teste real com claude-haiku-5-5.
+- **Origem:** no meu teste manual, Henrique pediu "o mais antigo" e o caso escalou, porque só tínhamos ensinado "o mais recente". Pedi para generalizar em vez de tratar frase a frase.
+- **Correção:**
+  - `buscar_pagamentos(mais_recente=True)` virou `buscar_pagamentos(ordem="mais_recente" | "mais_antigo")`, com as mesmas regras nos dois sentidos:
+    - só confiáveis;
+    - no empate de data, devolve os empatados;
+    - se um registro não confiável está no extremo ou além dele, volta junto e o caso escala.
+  - Uma ordem desconhecida é recusada (`ValueError` na ferramenta, erro de ferramenta para o agente).
+  - O campo do pedido virou `ordem`.
+- **Expressões:** "o mais recente / o último / o mais novo" e "o mais antigo / o primeiro / o mais velho", no prompt do agente e no extrator das regras.
+  - Decisão do Claude Code para minha revisão: "primeiro" e "último" não contam como ordem quando abrem um período ou uma data ("a primeira semana de março", "o último dia do mês", "primeiro de abril").
+  - Para isso, o extrator procura a ordem no texto original, porque o "de abril" já pode ter sido consumido.
+  - Efeito colateral conservador: "o último de março" não é lido como ordem e cai no caminho normal (pedir ou escalar), nunca num envio errado.
+- **Testes com o modelo falso:**
+  - `_no_extremo` nas duas ordens (empate, não confiável no extremo e do outro lado, sem data, nenhum confiável);
+  - ordem inválida;
+  - extrator com as 6 expressões e 4 períodos que não são ordem;
+  - chat com "o mais antigo" como resposta;
+  - agente enviando nas duas ordens;
+  - outra área escalando com texto neutro nas duas ordens.
+  - Integração na base real: Henrique + "o mais recente", "o mais antigo", "o primeiro", "foi em 19/08" e "o valor foi 10.764,25".
+- **Teste real com o Haiku (base real, US$ 0,0099):**
+
+  | Conversa | Resultado |
+  |---|---|
+  | Henrique + "o mais antigo" | enviar **PAG-2026-006583** (TED, 14/01/2026, R$ 6.697,51) |
+  | Henrique + "o primeiro" | o mesmo |
+  | Henrique + "o mais recente" | PAG-2026-130757 |
+  | Aline (Tech) + "o primeiro pagamento… pra Praça Logística ME" | escalar com texto neutro |
+  | Henrique + "o mais velho de agosto" | escalar: em 06/08 há um registro não confiável empatado com um confiável, e a proteção funcionou de verdade |
+
+  - As regras dão as mesmas 5 respostas.
+  - Na "primeira semana de setembro", o Haiku buscou o período de 01 a 07/09, não achou nada e escalou. As regras leem só "setembro" e pedem informação. Nenhum dos dois envia errado.
+- **7.800 pedidos:** com o código novo, o decisor por regras dá 0 diferenças de ação, protocolo e arquivo em relação ao `predicoes.csv`. Nenhum pedido usa palavra de ordem.
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` (296, com integração) e `ruff check`; comparação das regras com o `predicoes.csv` nos 7.800; teste real curto com o Haiku.

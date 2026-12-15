@@ -378,3 +378,44 @@ def test_trava_final_tambem_usa_o_texto_unico(ferr):
     d = trava_final(decisao, ferr, pedido)
     assert d["trava_acionada"] is True
     assert d["resposta_rascunho"] == decidir(ferr, "PED-TEC", pedido["texto"])["resposta_rascunho"]
+
+
+# ---------------------------------------------------------------- ordem (mais recente / mais antigo)
+
+
+def _pag(prot, dia, confiavel=True):
+    from datetime import date as _d
+
+    return {"protocolo": prot, "data": _d(2026, 9, dia) if dia else None, "confiavel": confiavel}
+
+
+A, B, C = _pag("A", 10), _pag("B", 25), _pag("C", 17)
+
+
+@pytest.mark.parametrize(
+    "ordem, achados, esperados",
+    [
+        ("mais_recente", [A, B, C], ["B"]),  # o confiável mais recente
+        ("mais_antigo", [A, B, C], ["A"]),  # o confiável mais antigo
+        ("mais_recente", [A, B, _pag("D", 25)], ["B", "D"]),  # empate: os empatados
+        ("mais_antigo", [A, B, _pag("D", 10)], ["A", "D"]),
+        ("mais_recente", [A, B, _pag("X", 28, False)], ["B", "X"]),  # não confiável além do extremo volta
+        ("mais_antigo", [A, B, _pag("X", 3, False)], ["X", "A"]),
+        ("mais_recente", [A, B, _pag("X", 25, False)], ["B", "X"]),  # não confiável no extremo volta
+        ("mais_antigo", [A, B, _pag("X", 10, False)], ["A", "X"]),
+        ("mais_recente", [A, B, _pag("X", 3, False)], ["B"]),  # não confiável do outro lado não
+        ("mais_antigo", [A, B, _pag("X", 28, False)], ["A"]),
+        ("mais_recente", [A, B, _pag("S", None, False)], ["B"]),  # sem data: fora, como nos filtros
+        ("mais_antigo", [_pag("X", 3, False), _pag("Y", 9, False)], ["X"]),  # nenhum confiável: escala
+        ("mais_recente", [], []),
+    ],
+)
+def test_no_extremo_da_ordem(ordem, achados, esperados):
+    from agente_comprovantes.ferramentas import _no_extremo
+
+    assert sorted(p["protocolo"] for p in _no_extremo(achados, ordem)) == sorted(esperados)
+
+
+def test_ordem_desconhecida_e_recusada(ferr):
+    with pytest.raises(ValueError):
+        ferr.buscar_pagamentos("99.000.000/0001-00", ordem="maior_valor")

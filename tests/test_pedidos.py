@@ -115,3 +115,67 @@ def test_le_os_tres_canais_no_formato_unico(tmp_path, cadastro):
     assert (slack["canal"], slack["area"]) == ("slack", "RH")  # área do cadastro, pelo id do Slack
     assert slack["data_hora"].year == 2026
     assert (csv_["canal"], csv_["area"], csv_["solicitante_no_cadastro"]) == ("csv", "Marketing", True)
+
+
+# ---------------------------------------------------------------- conversa: cada mensagem lida sozinha
+
+HENRIQUE = "olá, preciso de um comprovante, de um pagamento via ted para Praça Logística ME"
+
+
+@pytest.mark.parametrize(
+    "resposta, campo, valor",
+    [
+        ("o mais recente", "ordem", "mais_recente"),
+        ("o mais antigo", "ordem", "mais_antigo"),
+        ("foi em 19/08", "data", date(2026, 8, 19)),
+        ("o valor foi 10.764,25", "valor_exato", 10764.25),
+    ],
+)
+def test_resposta_da_pessoa_nao_vaza_para_o_fornecedor(resposta, campo, valor):
+    """Achado no teste manual: com o texto juntado ("...ME\nComplemento: o mais recente"), o
+    extrator lia o fornecedor como "Praça Logística ME Complemento"."""
+    from agente_comprovantes.pedidos import extrair_conversa
+
+    c = extrair_conversa([HENRIQUE, resposta])
+    assert c["fornecedor_citado"] == "Praça Logística ME" and c["forma"] == "TED"
+    assert c[campo] == valor and c["lido_por_regras"] is True
+
+
+def test_resposta_completa_o_pedido_sem_apagar_o_original():
+    from agente_comprovantes.pedidos import extrair_conversa
+
+    c = extrair_conversa(["Comprovante da Brisa Gráfica Ltda de março?", "foi em 19/08", "o mais recente"])
+    assert c["fornecedor_citado"] == "Brisa Gráfica Ltda"
+    assert c["data"] == date(2026, 8, 19) and c["mes"] == 8  # a data dita depois manda no mês
+    assert c["ordem"] == "mais_recente"
+
+
+@pytest.mark.parametrize(
+    "texto, ordem",
+    [
+        ("o mais recente da Brisa Gráfica Ltda", "mais_recente"),
+        ("o último pagamento da Brisa Gráfica Ltda", "mais_recente"),
+        ("o mais novo da Brisa Gráfica Ltda", "mais_recente"),
+        ("o mais antigo da Brisa Gráfica Ltda", "mais_antigo"),
+        ("o primeiro pagamento da Brisa Gráfica Ltda", "mais_antigo"),
+        ("o mais velho da Brisa Gráfica Ltda", "mais_antigo"),
+        ("a última TED pra Brisa Gráfica Ltda", "mais_recente"),
+    ],
+)
+def test_ordem_nao_e_referencia_relativa(texto, ordem):
+    c = extrair(texto)
+    assert c["ordem"] == ordem and c["referencia_relativa"] is None and c["data"] is None
+    assert c["fornecedor_citado"] == "Brisa Gráfica Ltda"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "pagamento da primeira semana de março da Brisa Gráfica Ltda",
+        "pagamento de primeiro de abril da Brisa Gráfica Ltda",
+        "pagamento do último dia do mês da Brisa Gráfica Ltda",
+        "pagamento da primeira quinzena de maio da Brisa Gráfica Ltda",
+    ],
+)
+def test_primeiro_e_ultimo_de_periodo_nao_sao_ordem(texto):
+    assert extrair(texto)["ordem"] is None
