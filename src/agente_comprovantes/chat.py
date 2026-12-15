@@ -280,7 +280,7 @@ class _Gravador:
     def consultar_solicitante(self, id_pedido):
         s = self._ferr.consultar_solicitante(id_pedido)
         resposta = (
-            {"no_cadastro": True, "nome": s["nome"], "area": s["area"]} if s else {"no_cadastro": False}
+            {"cadastrado": True, "nome": s["nome"], "area": s["area"]} if s else {"cadastrado": False}
         )
         # no decisor por regras, a 2ª consulta é sempre a trava final relendo o cadastro
         ja_consultou = any(c["ferramenta"] == "consultar_solicitante" for c in self.chamadas)
@@ -422,7 +422,7 @@ def resumir(ferramenta: str, resposta, erro: bool = False) -> str:
     if erro:
         return f"erro: {resposta.get('erro')}"
     if ferramenta.startswith("consultar_solicitante"):
-        if not resposta.get("no_cadastro"):
+        if not resposta.get("cadastrado"):
             return "fora do cadastro"
         return f"{resposta['nome']} · área {resposta['area']} (do cadastro)"
     if ferramenta == "extrair_campos":

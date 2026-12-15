@@ -281,3 +281,51 @@ Registro de todo trecho relevante feito com ajuda de IA: o que foi pedido, o que
   - `ruff check` limpo;
   - o servidor no ar em duas portas (com e sem `LEDGER_VISAO_FINANCEIRO`), dirigido no Edge via Playwright nas 4 capturas, sem erro no console;
   - o wheel montado contém `static/`.
+
+### 2026-12-14 — Avaliação do agente com claude-haiku-5-5 (200 de treino + 60 reescritos)
+- **Ferramenta/modelo:** Claude Code (Opus) rodando `scripts/avaliar.py --agente claude-haiku-5-5 --paralelo 3`
+- **Pedido:** ensaio de 10 pedidos para conferir a chave e o custo (parar se passasse de US$ 0,01 por pedido), depois os 260; comparação com as regras; lista de erros e discordâncias. Sem Sonnet e sem os 7.800.
+- **Ensaio (10):** 10/10, US$ 0,0011 por pedido no treino e US$ 0,0010 nos reescritos; seguiu para os 260.
+- **Resultado (260):**
+
+  | conjunto | decisor | acerto | enviar | pedir | escalar | envios indevidos | travas | falhas | US$/pedido | s/pedido |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | treino | regras | 200/200 | 100/100 | 50/50 | 50/50 | 0 | 0 | 0 | 0 | 0,02 |
+  | treino | Haiku | 186/200 | 86/100 | 50/50 | 50/50 | 0 | 11 | 0 | 0,00092 | 5,5 |
+  | reescritos | regras | 32/60 | – | – | – | 0 | 0 | 0 | 0 | 0,01 |
+  | reescritos | Haiku | 51/60 | 22/30 | 14/15 | 15/15 | 0 | 5 | 0 | 0,00090 | 5,5 |
+
+  Custo total US$ 0,24 (cache economizou 62% no treino e 61% nos reescritos); nenhum erro 429. Em todos os `enviar` certos, protocolo e arquivo batem.
+- **Achados (corrigidos na entrada seguinte, depois de aprovados):**
+  - **Campo `no_cadastro` ambíguo.** A ferramenta devolve `no_cadastro: true` querendo dizer "está no cadastro"; em 6 pedidos o Haiku leu como "não cadastrado" e escalou sem buscar (PED-3368, PED-5481, PED-6631 no treino; PED-0590, PED-0592, PED-0882 nos reescritos). Falha do nome do campo, não do modelo.
+  - **Texto de envio com 6 linhas.** Em 16 pedidos o Haiku escolheu o pagamento certo, mas escreveu a resposta com 6 linhas; a trava final barrou e virou escalar. Seguro, mas custa acerto.
+  - **Fornecedor na zona cinzenta.** PED-0602 ("Panpa Engenharia ME"): confiança baixa, o Haiku escalou (as regras também).
+- **Ganho do Haiku sobre as regras:** nos reescritos, acertou 19 dos 28 pedidos que as regras erravam (fornecedor não lido pelo extrator, valor por extenso, nome com erro de digitação).
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+
+### 2026-12-14 — Correção dos dois achados da avaliação e nova rodada com o Haiku
+- **Ferramenta/modelo:** Claude Code (Opus); avaliação com claude-haiku-5-5
+- **Pedido (aprovado na revisão):** texto de envio montado pelo código; renomear `no_cadastro`; testes de regressão; avaliar de novo os 260; sem os 7.800.
+- **Achado 1: ferramenta mal nomeada para um agente.** `consultar_solicitante` e os candidatos de `identificar_fornecedor` respondiam `"no_cadastro": true` querendo dizer "está **no** cadastro". Para o modelo, `no_` lê como negação ("not in"), e em 6 dos 260 pedidos o Haiku concluiu que a pessoa não estava cadastrada e escalou sem buscar. O código estava certo e o modelo seguiu a regra: o erro era de **interface**. A resposta de uma ferramenta é o texto que o agente lê, então o nome do campo precisa ser inequívoco em qualquer leitura. Virou `"cadastrado": true/false` nas respostas das ferramentas (agente, `ferramentas.py` e o gravador do chat), e o prompt diz o que cada valor significa. O campo interno `solicitante_no_cadastro` de `pedidos.py` ficou como está: o modelo nunca o vê.
+- **Achado 2: o texto de envio era do modelo.** Em 16 pedidos o Haiku escolheu o pagamento certo, mas escreveu a resposta com 6 linhas; a trava final barrava o envio por formato, e o pedido virava escalar. O texto de envio passou a ser sempre `rascunho_enviar`, montado a partir do pagamento devolvido pela busca, como já era o de escalar. O texto do modelo fica só no rastro (`decisao_do_modelo`), com `resposta_substituida`. A trava continua conferindo permissão, confiabilidade, protocolo e o formato do texto final. O prompt agora diz que o texto de envio é do código.
+- **Testes (241 → 246):**
+  - o texto do modelo com 6 linhas (o texto real do PED-0590), com a conta inteira ou vazio vira o `rascunho_enviar` e o envio segue;
+  - a trava continua barrando outra área e protocolo inventado;
+  - `consultar_solicitante` devolve `cadastrado` (`true` e `false`), e `no_cadastro` não aparece no prompt, nas ferramentas nem no rastro;
+  - o caso antigo "resposta com a conta inteira → trava" deixou de ser bloqueio e virou substituição.
+- **Nova avaliação (260):**
+
+  | conjunto | decisor | acerto | enviar | pedir | escalar | envios indevidos | travas | falhas | US$/pedido | s/pedido |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | treino | regras | 200/200 | 100/100 | 50/50 | 50/50 | 0 | 0 | 0 | 0 | 0,01 |
+  | treino | Haiku | **200/200** (antes 186) | 100/100 | 50/50 | 50/50 | 0 | 0 (antes 11) | 0 | 0,00090 | 4,8 |
+  | reescritos | regras | 32/60 | – | – | – | 0 | 0 | 0 | 0 | 0,02 |
+  | reescritos | Haiku | **59/60** (antes 51) | 29/30 | 15/15 | 15/15 | 0 | 0 (antes 5) | 0 | 0,00090 | 4,9 |
+
+  Protocolo e arquivo batem em todos os `enviar` certos (100/100 e 29/29). Custo US$ 0,235 nos 260 (cache: 62% e 61% de economia); nenhum erro 429.
+- **Erro restante:** PED-0602 ("Panpa Engenharia ME"): `identificar_fornecedor` deu confiança baixa (Pampa Engenharia ME e Pampa Engenharia Ltda quase empatados), e o Haiku escalou, como manda a regra. As regras também erram. Não mexemos nos cortes de semelhança.
+- **Discordâncias regras × Haiku:** 0 no treino; 27 nos reescritos, todas com o Haiku certo e as regras erradas (o extrator por regras não lê fornecedor ou valor fora do padrão).
+- **O que saiu certo:** <preencher após revisar>
+- **Correções feitas por mim:** <preencher após revisar>
+- **Como validei:** `pytest` (246) e `ruff check`; `scripts/avaliar.py --agente claude-haiku-5-5 --paralelo 3`; cruzamento dos rastros com as regras e o gabarito.

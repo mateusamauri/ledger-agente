@@ -104,7 +104,7 @@ def test_coral_engenharia_nao_vira_fornecedor_real(ferr):
 
 def test_fornecedor_fora_do_cadastro_e_reconhecido_pelos_pagamentos(ferr):
     r = ferr.identificar_fornecedor("Cerrado Suprimentos S.A.")
-    assert r["confianca"] == "alta" and r["candidatos"][0]["no_cadastro"] is False
+    assert r["confianca"] == "alta" and r["candidatos"][0]["cadastrado"] is False
 
 
 # ---------------------------------------------------------------- buscar_pagamentos

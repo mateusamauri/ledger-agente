@@ -4,6 +4,7 @@ Testa o que é código nosso: execução das ferramentas, limite de turnos, falh
 valendo para a IA, e o formato das requisições ao SDK da Anthropic.
 """
 
+import json
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import pytest
 from agente_comprovantes.agente import FERRAMENTAS, SISTEMA, decidir_com_agente
 from agente_comprovantes.llm import Chamada, FalhaDoModelo, Turno, Uso
 from agente_comprovantes.llm.anthropic import ClienteAnthropic, custo
+from agente_comprovantes.resposta import rascunho_enviar
 
 from .test_ferramentas_politica import LITORAL, PAMPA, ferr  # noqa: F401  (fixture)
 
@@ -127,9 +129,6 @@ def test_folha_e_permissao_do_rh(ferr):  # noqa: F811
         # pagamento não confiável
         ("PED-TEC", [[("buscar_pagamentos", {"cnpj": PAMPA, "mes": 6})], [registrar("enviar", "PAG-2026-000004")]],
          "não confiável"),
-        # resposta com a conta inteira
-        ("PED-MKT", ROTEIRO_ENVIO[2:3] + [[registrar("enviar", "PAG-2026-000001",
-                                                    resposta="Conta 001/1706/12631-5.")]], "4 últimos"),
     ],
 )
 def test_trava_final_bloqueia_envio_do_modelo(ferr, id_pedido, roteiro, motivo):  # noqa: F811
@@ -138,6 +137,57 @@ def test_trava_final_bloqueia_envio_do_modelo(ferr, id_pedido, roteiro, motivo):
     assert d["protocolo"] == d["arquivo"] == ""
     assert motivo in d["justificativa"]
     assert d["rastro"]["decisao_do_modelo"]["acao"] == "enviar"  # o que o modelo queria fica gravado
+
+
+# ---------------------------------------------------------------- regressão: achados da avaliação com o Haiku
+
+
+# texto real do Haiku na avaliação (PED-0590): pagamento certo, 6 linhas, a trava barrava o envio
+SEIS_LINHAS = (
+    "Olá, Camila! Segue o comprovante solicitado:\nFornecedor: Litoral Comunicação S.A.\n"
+    "Data: 07/05/2026\nValor: R$ 2.225,38\nProtocolo: PAG-2026-000001\nConta de destino com final 6315."
+)
+
+
+@pytest.mark.parametrize("texto_do_modelo", [SEIS_LINHAS, "Conta 001/1706/12631-5.", ""])
+def test_texto_de_envio_e_sempre_o_do_codigo(ferr, texto_do_modelo):  # noqa: F811
+    """O modelo escolhe o pagamento; o texto ao solicitante é montado pelo código a partir dele.
+    Um texto do modelo fora do formato (6 linhas, conta inteira, vazio) não derruba mais o envio."""
+    roteiro = ROTEIRO_ENVIO[:-1] + [[registrar("enviar", "PAG-2026-000001", resposta=texto_do_modelo)]]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "enviar" and d["protocolo"] == "PAG-2026-000001" and d["trava_acionada"] is False
+    assert d["resposta_rascunho"] == rascunho_enviar("Camila Rocha", d["pagamento"])
+    assert "12631" not in d["resposta_rascunho"] and len(d["resposta_rascunho"].splitlines()) <= 5
+    assert d["rastro"]["decisao_do_modelo"]["resposta"] == texto_do_modelo  # o do modelo fica no rastro
+    assert d["rastro"]["resposta_substituida"] is True
+
+
+def test_texto_do_codigo_nao_afrouxa_a_trava(ferr):  # noqa: F811
+    """Com o texto vindo do código, a trava continua barrando permissão e protocolo."""
+    tech = decidir_com_agente(pedido("PED-TEC"), ferr, ModeloFalso(ROTEIRO_ENVIO[2:3] + ROTEIRO_ENVIO[-1:]))
+    inventado = decidir_com_agente(pedido(), ferr, ModeloFalso([[registrar("enviar", "PAG-2026-999999")]]))
+    for d in (tech, inventado):
+        assert d["acao"] == "escalar" and d["trava_acionada"] is True and "PAG-2026" not in d["resposta_rascunho"]
+
+
+def test_consultar_solicitante_diz_cadastrado_sem_ambiguidade(ferr):  # noqa: F811
+    """Achado da avaliação: "no_cadastro": true (= está no cadastro) foi lido pelo Haiku como
+    "não cadastrado" em 6 pedidos. O campo agora se chama "cadastrado"."""
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(ROTEIRO_ENVIO))
+    sol = d["rastro"]["chamadas"][0]
+    assert sol["ferramenta"] == "consultar_solicitante"
+    assert sol["resposta"] == {"cadastrado": True, "nome": "Camila Rocha", "area": "Marketing"}
+    fornecedor = next(c for c in d["rastro"]["chamadas"] if c["ferramenta"] == "identificar_fornecedor")
+    assert fornecedor["resposta"]["candidatos"][0]["cadastrado"] is True
+    tudo = json.dumps([SISTEMA, FERRAMENTAS, d["rastro"]["chamadas"]], ensure_ascii=False)
+    assert "no_cadastro" not in tudo and "cadastrado=false" in SISTEMA
+
+
+def test_fora_do_cadastro_diz_cadastrado_false(ferr):  # noqa: F811
+    p = {**pedido(), "id_pedido": "PED-FORA"}
+    ferr.pedidos["PED-FORA"] = {**p, "email": "ninguem@exemplo.invalid", "solicitante": None}
+    d = decidir_com_agente(p, ferr, ModeloFalso([[("consultar_solicitante", {})], [registrar("escalar")]]))
+    assert d["rastro"]["chamadas"][0]["resposta"] == {"cadastrado": False}
 
 
 def test_checar_permissao_so_aceita_pagamento_buscado(ferr):  # noqa: F811

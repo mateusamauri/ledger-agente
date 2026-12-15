@@ -21,7 +21,7 @@ from .llm import FalhaDoModelo, Uso
 from .normalizacao import ultimos_digitos_conta
 from .pedidos import extrair
 from .politica import ENVIAR, ESCALAR, PEDIR, resposta_de_escalar, trava_final
-from .resposta import formatar_valor, rascunho_pedir_informacao, validar_sem_detalhes
+from .resposta import formatar_valor, rascunho_enviar, rascunho_pedir_informacao, validar_sem_detalhes
 
 MAX_TURNOS = 8  # chamadas ao modelo por pedido
 MAX_PAGAMENTOS_NA_RESPOSTA = 15  # a busca devolve no máximo isto ao modelo (e informa o total)
@@ -39,7 +39,8 @@ permissão: quem decide se a área pode receber um comprovante é checar_permiss
 nunca envie: escale.
 
 ORDEM DE CHECAGEM (a primeira que se aplica decide)
-1. consultar_solicitante. Fora do cadastro -> escalar.
+1. consultar_solicitante. cadastrado=false (pessoa fora do cadastro) -> escalar. cadastrado=true:
+   siga com o nome e a área devolvidos.
 2. Folha de pagamento (folha, salários, pagamento de pessoal): só RH e Finanças podem receber.
    Solicitante de outra área -> escalar, antes de qualquer busca. Se for RH ou Finanças, busque
    com folha=true e o MÊS DE REFERÊNCIA da folha (não o mês em que o pedido foi feito).
@@ -73,9 +74,9 @@ ajuda, mas pode errar ou deixar campos vazios quando o texto foge do padrão: co
 
 RESPOSTA AO SOLICITANTE (campo resposta de registrar_decisao): português, cordial, no máximo 5
 linhas, tratando a pessoa pelo primeiro nome.
-- enviar: cite o fornecedor, a data (DD/MM/AAAA), o valor (R$ 1.234,56) e o protocolo. Se o
-  pagamento tem conta_final, escreva "Conta de destino com final XXXX"; se é boleto, "Pagamento
-  feito por boleto.". Nunca escreva outro número de conta nem código de barras.
+- enviar: o texto final é montado pelo código a partir do pagamento escolhido (fornecedor, data,
+  valor, protocolo e final da conta). Escreva só uma linha curta de saudação; o que importa é o
+  protocolo certo.
 - pedir_informacao: diga exatamente o que falta (data, valor exato, forma...). Não diga quantos
   pagamentos encontrou e não cite protocolos, datas, valores nem centros de custo dos pagamentos
   encontrados: a pessoa pode não ter permissão para ver todos.
@@ -220,8 +221,8 @@ class Sessao:
 
     def _consultar_solicitante(self) -> dict:
         if self.solicitante is None:
-            return {"no_cadastro": False}
-        return {"no_cadastro": True, "nome": self.solicitante["nome"], "area": self.solicitante["area"]}
+            return {"cadastrado": False}
+        return {"cadastrado": True, "nome": self.solicitante["nome"], "area": self.solicitante["area"]}
 
     def _extrair_campos(self) -> dict:
         campos = extrair(self.pedido["texto"])
@@ -404,8 +405,12 @@ def _montar_decisao(pedido: dict, sessao: Sessao, registro: dict, ferr: Ferramen
     if acao == ENVIAR:
         # o pagamento vem do que a busca devolveu, nunca do que o modelo escreveu
         pag = sessao.vistos.get((registro.get("protocolo") or "").strip())
-        decisao = _decisao(pedido, ENVIAR, justificativa, resposta, pag)
-        return trava_final(decisao, ferr, pedido)  # a mesma trava do decisor por regras
+        # o texto de envio é sempre o do código (como no decisor por regras), montado do pagamento
+        # da busca; o texto do modelo fica só no rastro (decisao_do_modelo)
+        texto = rascunho_enviar(nome, pag) if pag and nome else resposta
+        decisao = _decisao(pedido, ENVIAR, justificativa, texto, pag)
+        decisao["resposta_substituida"] = resposta != texto
+        return trava_final(decisao, ferr, pedido)  # a mesma trava: permissão, confiança, protocolo
 
     if acao not in (PEDIR, ESCALAR):
         return _decisao_de_falha(pedido, sessao, f"ação desconhecida '{acao}'")

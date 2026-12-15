@@ -88,7 +88,7 @@ class Ferramentas:
                 "chave": chave_nome(f["nome"]),
                 "nome": f["nome"],
                 "cnpj": cnpj,
-                "no_cadastro": True,
+                "cadastrado": True,
                 "especial": cnpj.startswith("99.1"),
             }
             for cnpj, f in self.cad.fornecedores.items()
@@ -106,7 +106,7 @@ class Ferramentas:
                     "chave": chave_nome(nome),
                     "nome": nome,
                     "cnpj": cnpj,
-                    "no_cadastro": False,
+                    "cadastrado": False,
                     "especial": False,
                 }
             )
@@ -119,7 +119,7 @@ class Ferramentas:
         so_cadastro=True ignora os nomes que só aparecem nos pagamentos. É o que a resposta ao
         solicitante pode usar: ela não pode depender do que existe na base de pagamentos.
         """
-        referencias = [r for r in self.referencias if r["no_cadastro"]] if so_cadastro else self.referencias
+        referencias = [r for r in self.referencias if r["cadastrado"]] if so_cadastro else self.referencias
         chave = chave_nome(nome_citado)
         if not chave:
             return _identificacao("nenhum", "sem nome citado", [])
@@ -267,7 +267,7 @@ def _cand(ref: dict, nota_palavra: float, nota_nome: float) -> dict:
     return {
         "cnpj": ref["cnpj"],
         "nome": ref["nome"],
-        "no_cadastro": ref["no_cadastro"],
+        "cadastrado": ref["cadastrado"],
         "nota_primeira_palavra": round(nota_palavra, 1),
         "nota_nome": round(nota_nome, 1),
     }
