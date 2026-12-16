@@ -2,13 +2,12 @@
 
 O agente (agente.py) não sabe qual modelo está do outro lado. Cada adaptador oferece:
 
-    cliente = criar_cliente("claude-haiku-5-5")      # ou "ollama:qwen2.5"
+    cliente = criar_cliente("claude-haiku-5-5")
     conversa = cliente.nova_conversa(sistema, ferramentas, texto_inicial)
     turno = conversa.responder()                     # chama o modelo uma vez
     conversa.devolver([(id_chamada, nome, conteudo, erro), ...])   # resultados das ferramentas
 
-As ferramentas são descritas uma vez, no formato do Anthropic (name, description, input_schema);
-o adaptador do Ollama converte para o formato dele.
+As ferramentas são descritas uma vez, no formato do Anthropic (name, description, input_schema).
 """
 
 from dataclasses import dataclass, field
@@ -25,7 +24,7 @@ class Chamada:
 
 @dataclass
 class Uso:
-    """Tokens de uma resposta. cache_escrita/cache_leitura ficam em zero no Ollama."""
+    """Tokens de uma resposta."""
 
     entrada: int = 0
     saida: int = 0
@@ -54,10 +53,6 @@ class FalhaDoModelo(Exception):
 
 
 def criar_cliente(modelo: str, **opcoes):
-    if modelo.startswith("ollama:"):
-        from .ollama import ClienteOllama
-
-        return ClienteOllama(modelo.removeprefix("ollama:"), **opcoes)
     from .anthropic import ClienteAnthropic
 
     return ClienteAnthropic(modelo, **opcoes)

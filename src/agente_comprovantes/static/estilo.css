@@ -63,10 +63,6 @@ body {
   min-width: 190px;
 }
 
-.interruptor { flex-direction: row !important; align-items: center; gap: 6px !important; cursor: pointer; }
-.interruptor input { accent-color: var(--laranja); width: 18px; height: 18px; }
-.interruptor span { font-size: .85rem; }
-.interruptor small { opacity: .8; }
 
 .botao-secundario {
   font: inherit;
@@ -92,14 +88,6 @@ body {
 
 .so-celular { display: none; }
 
-.aviso-motores {
-  margin: 0;
-  padding: 6px 24px;
-  font-size: .8rem;
-  color: var(--texto-suave);
-  background: #fff;
-  border-bottom: 1px solid var(--borda);
-}
 
 /* ---------------------------------------------------------------- conversa */
 
@@ -298,6 +286,5 @@ body {
   .ajustes select { width: 100%; }
   .mensagem { max-width: 96%; }
   .cartao dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .aviso-motores { padding: 4px 14px; font-size: .7rem; }
   .linha-status { flex-direction: column; gap: 2px; }
 }

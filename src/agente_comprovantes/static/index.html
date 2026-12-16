@@ -23,18 +23,9 @@
       <label>Entrar como
         <select id="pessoa"></select>
       </label>
-      <label id="caixa-motor" hidden>Motor
-        <select id="motor"></select>
-      </label>
-      <label id="caixa-visao" class="interruptor" hidden>
-        <input type="checkbox" id="visao">
-        <span>Como decidi <small>(visão do financeiro)</small></span>
-      </label>
       <button id="nova" class="botao-secundario" type="button">Nova conversa</button>
     </div>
   </header>
-
-  <p id="aviso-motores" class="aviso-motores" hidden></p>
 
   <main id="conversa" class="conversa" aria-live="polite">
     <section id="boas-vindas" class="boas-vindas">
@@ -42,6 +33,8 @@
       <p>Peça um comprovante de pagamento. O Ledger envia na hora, pergunta o que falta ou
         encaminha ao financeiro.</p>
       <p class="dica">Ajuda dizer o fornecedor, a data e o valor do pagamento.</p>
+      <p id="aviso-visao" class="dica" hidden>Você é da área Finanças: cada resposta traz o
+        “Como decidi”, a visão interna de como o Ledger chegou à decisão.</p>
     </section>
   </main>
 

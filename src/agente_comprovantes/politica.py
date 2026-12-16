@@ -1,4 +1,5 @@
-"""Política de atendimento em código: a tabela de decisões do CLAUDE.md e a trava final.
+"""Política de atendimento em código: a tabela de decisões e a trava final
+(ver README, seção Decisões de política).
 
 `decidir_por_regras` é o decisor 100% em regras (sem IA). O agente com IA (Prompt 4)
 vai usar as mesmas ferramentas, e a MESMA `trava_final` vale para os dois.
@@ -7,7 +8,10 @@ Ordem das checagens (a primeira que se aplica decide):
  1. solicitante fora do cadastro                         -> escalar
  2. folha pedida por área fora de RH/Finanças            -> escalar (regra 1, antes de tudo)
  3. referência relativa ("saiu ontem")                   -> escalar
- 4. fornecedor com confiança nenhum ou baixa              -> escalar (regra 5)
+ 3a. vários comprovantes de uma vez                      -> pedir_informacao (um por pedido: qual?)
+ 3b. protocolo citado ("PAG-2026-000123")                -> busca pelo protocolo (passo 5 em diante)
+ 4. fornecedor ambíguo ("Praça Logística": ME, Ltda, S.A.) -> pedir_informacao (qual deles?)
+    fornecedor com confiança nenhum ou baixa              -> escalar (regra 5)
  5. nenhum pagamento encontrado                          -> escalar (regra 5)
  6. um pagamento:  não confiável                         -> escalar
                    área dona do CC                       -> enviar
@@ -28,19 +32,23 @@ Atraso da base: se a data (ou o mês) pedida é próxima ou posterior a `pagamen
 depende só da data pedida: aparece achando ou não o pagamento.
 """
 
+import re
 from datetime import date, timedelta
 
 from .ferramentas import AREAS_FOLHA, Ferramentas, checar_permissao
+from .normalizacao import chave_nome
 from .pedidos import campos_de
 from .resposta import (
     rascunho_enviar,
     rascunho_escalar,
     rascunho_pedir_informacao,
+    rascunho_um_por_pedido,
     validar_resposta,
     validar_sem_detalhes,
 )
 
 ENVIAR, PEDIR, ESCALAR = "enviar", "pedir_informacao", "escalar"
+MAX_NOMES_NA_PERGUNTA = 5  # fornecedor ambíguo: até 5 nomes do cadastro na pergunta
 DIAS_DE_FOLGA = 3  # "próxima de pagamentos_ate": até 3 dias antes da data mais recente da base
 
 
@@ -163,7 +171,17 @@ def decidir_por_regras(pedido: dict, ferr: Ferramentas) -> dict:
             ferr,
         )
 
-    ident = ferr.identificar_fornecedor(pedido["fornecedor_citado"])
+    if pedido.get("varios_comprovantes"):
+        return _pedir(pedido, solicitante, "Pedido de vários comprovantes de uma vez; perguntar qual.", ferr)
+
+    if pedido.get("protocolo"):
+        candidatos = ferr.buscar_pagamentos(protocolo=pedido["protocolo"])
+        return _decidir_candidatos(pedido, solicitante, candidatos, ferr)
+
+    ident = identificar_do_pedido(pedido, ferr)
+    if ident["confianca"] == "ambigua":
+        nomes = ", ".join(c["nome"] for c in ident["candidatos"])
+        return _pedir(pedido, solicitante, f"Fornecedor ambíguo ({nomes}); perguntar qual.", ferr, ident)
     if ident["confianca"] != "alta":
         motivo = (
             "Fornecedor citado não encontrado no cadastro nem nos pagamentos"
@@ -244,26 +262,78 @@ def _decidir_candidatos(pedido, solicitante, candidatos, ferr, ident=None) -> di
             ferr,
             identificacao=ident,
         )
-    falta = o_que_falta(pedido)
-    return _decisao(
+    return _pedir(
         pedido,
-        PEDIR,
         solicitante,
-        f"{len(candidatos)} pagamentos diferentes possíveis; perguntar {falta}.",
-        None,
-        rascunho_pedir_informacao(solicitante["nome"], falta),
+        f"{len(candidatos)} pagamentos diferentes possíveis; perguntar {o_que_falta(pedido, ferr)}.",
+        ferr,
         ident,
     )
 
 
-def o_que_falta(pedido: dict) -> str:
-    """O que pedir à pessoa, decidido SÓ pelos campos do pedido (nunca pelo que a busca achou)."""
-    pedido = campos_do_pedido(pedido)
-    if pedido["data"] is None and pedido["valor_exato"] is None:
+def _pedir(pedido, solicitante, justificativa, ferr, ident=None) -> dict:
+    texto = texto_de_pedir(pedido, solicitante["nome"], ferr)
+    return _decisao(pedido, PEDIR, solicitante, justificativa, None, texto, ident)
+
+
+# ------------------------------------------------------------ texto ao solicitante quando pede
+
+
+_SUFIXOS_DITOS = {"ME": r"\bME\b", "LTDA": r"\bLTDA\b", "S.A.": r"\bS\.?\s?A\b\.?", "EPP": r"\bEPP\b"}
+
+
+def identificar_do_pedido(pedido: dict, ferr: Ferramentas, so_cadastro: bool = False) -> dict:
+    """identificar_fornecedor com o nome citado; se der ambíguo ("Praça Logística": ME, Ltda ou
+    S.A.), procura a escolha nas respostas da pessoa ("a ME", "Praça Logística S.A."). Se uma
+    resposta aponta um só dos candidatos, ele vira o fornecedor com confiança alta."""
+    campos = campos_do_pedido(pedido)
+    ident = ferr.identificar_fornecedor(campos.get("fornecedor_citado"), so_cadastro=so_cadastro)
+    respostas = [chave_nome(t) for t in (pedido.get("partes") or [])[1:]]
+    if ident["confianca"] != "ambigua" or not respostas:
+        return ident
+    escolhidos = []
+    for cand in ident["candidatos"]:
+        chave = chave_nome(cand["nome"])
+        sufixo = next((s for s in _SUFIXOS_DITOS if chave.endswith(" " + s)), None)
+        padrao = _SUFIXOS_DITOS.get(sufixo)
+        if any(chave in r or (padrao and re.search(padrao, r)) for r in respostas):
+            escolhidos.append(cand)
+    if len(escolhidos) == 1:
+        return {"confianca": "alta", "metodo": "fornecedor escolhido pela pessoa na conversa",
+                "candidatos": escolhidos}
+    return ident
+
+
+def o_que_falta(pedido: dict, ferr: Ferramentas | None = None) -> str:
+    """O que pedir à pessoa, decidido SÓ pelos campos do pedido e pelo cadastro de fornecedores
+    (nunca pelo que a busca achou)."""
+    campos = campos_do_pedido(pedido)
+    tem_data_ou_valor = campos["data"] is not None or campos["valor_exato"] is not None
+    # sem fornecedor: só quando o texto não tem nome nenhum sem ler (senão as regras é que não
+    # entenderam o nome, e perguntar o fornecedor a quem já disse seria errado)
+    sem_nome = "nome_nao_interpretado" not in (campos.get("motivos_nao_lido") or [])
+    if not (campos.get("fornecedor_citado") or campos.get("protocolo") or campos.get("folha")) and sem_nome:
+        return "o fornecedor" if tem_data_ou_valor else "o fornecedor e a data ou o valor do pagamento"
+    if ferr is not None and campos.get("fornecedor_citado") and not campos.get("protocolo"):
+        # só o cadastro: a pergunta não pode depender de nomes que só aparecem nos pagamentos
+        ident = identificar_do_pedido(pedido, ferr, so_cadastro=True)
+        if ident["confianca"] == "ambigua":
+            nomes = [c["nome"] for c in ident["candidatos"]]
+            if len(nomes) > MAX_NOMES_NA_PERGUNTA:
+                return "o nome completo do fornecedor, com ME, Ltda, S.A. ou EPP"
+            return "qual fornecedor: " + ", ".join(nomes[:-1]) + " ou " + nomes[-1]
+    if campos["data"] is None and campos["valor_exato"] is None:
         return "a data ou o valor exato do pagamento"
-    if pedido["data"] is None:
+    if campos["data"] is None:
         return "a data do pagamento"
     return "o valor exato do pagamento"
+
+
+def texto_de_pedir(pedido: dict, nome: str, ferr: Ferramentas | None = None) -> str:
+    """Texto de pedir_informacao (regras e agente): um por pedido, ou o dado que falta."""
+    if campos_do_pedido(pedido).get("varios_comprovantes"):
+        return rascunho_um_por_pedido(nome)
+    return rascunho_pedir_informacao(nome, o_que_falta(pedido, ferr))
 
 
 # ------------------------------------------------------------ trava final

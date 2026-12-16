@@ -1,4 +1,4 @@
-"""Integração: lê a base real e confere o retrato DESTA base (CLAUDE.md, "Fatos da base").
+"""Integração: lê a base real e confere o retrato DESTA base (ver docs/qualidade_dados.md).
 
 Os números daqui não estão mais no código de produção: a atualização confere invariantes
 (que valem para qualquer base) e o retrato desta base específica fica só neste teste.

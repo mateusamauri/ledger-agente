@@ -1,6 +1,6 @@
 """Chat do Ledger, de ponta a ponta, sem chave de API e sem rede.
 
-Usa a base sintética de demonstração (agente_comprovantes/demo.py), publicada pelo mesmo
+Usa a base sintética de teste (agente_comprovantes/demo.py), publicada pelo mesmo
 `atualizar` da base real, e um modelo FALSO para o caminho com IA.
 """
 
@@ -78,21 +78,16 @@ def registrar_decisao(acao, protocolo="", resposta="Olá! Pode informar o valor 
 
 
 def test_sem_chave_o_padrao_e_regras_e_claude_fica_desabilitado():
-    lista = chat.motores({}, checar_ollama=lambda host: (False, "fora do ar"))
+    lista = chat.motores({})
     claude = next(m for m in lista if m.id == chat.CLAUDE)
     assert not claude.disponivel and "ANTHROPIC_API_KEY" in claude.aviso
     assert chat.motor_padrao(lista).id == chat.REGRAS
 
 
 def test_com_chave_o_padrao_e_claude():
-    lista = chat.motores({"ANTHROPIC_API_KEY": "x"}, checar_ollama=lambda host: (False, "fora do ar"))
+    lista = chat.motores({"ANTHROPIC_API_KEY": "x"})
     assert chat.motor_padrao(lista).id == chat.CLAUDE
     assert next(m for m in lista if m.id == chat.CLAUDE).modelo == "claude-haiku-5-5"
-
-
-def test_ollama_fora_do_ar_vira_aviso_sem_excecao():
-    ok, aviso = chat.ollama_no_ar("http://127.0.0.1:9", espera=0.5)  # porta sem serviço
-    assert ok is False and aviso
 
 
 # ---------------------------------------------------------------- as três ações, pelo motor de regras

@@ -33,3 +33,6 @@ build/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Contexto do Claude Code: fica na pasta, fora do GitHub
+CLAUDE.md

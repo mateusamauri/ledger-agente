@@ -4,7 +4,8 @@
    id_pedido, canal, data_hora, solicitante, area, texto.
    A área vem SEMPRE do cadastro (aba solicitantes), nunca do texto.
 2. `extrair` lê o texto com regras e devolve: fornecedor citado, data, mês, valor exato,
-   valor aproximado, forma, folha e referência relativa ("ontem").
+   valor aproximado, forma, folha, referência relativa ("ontem"), protocolo citado
+   ("PAG-2026-000123") e se o pedido é de vários comprovantes de uma vez.
    Cada regra "consome" o trecho que leu. O que sobrar com número, nome de mês ou palavra
    com maiúscula desconhecida indica que as regras não entenderam tudo: o pedido vai para
    o modelo de linguagem (`lido_por_regras = False`, com os motivos).
@@ -33,6 +34,25 @@ MESES_EXTENSO = {
     "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
 }
 _MES = "|".join(MESES_EXTENSO)
+
+
+# Números por extenso, para valores como "quarenta e dois mil" (até 999 mil).
+UNIDADES_EXTENSO = {
+    "um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6,
+    "sete": 7, "oito": 8, "nove": 9, "dez": 10, "onze": 11, "doze": 12, "treze": 13, "catorze": 14,
+    "quatorze": 14, "quinze": 15, "dezesseis": 16, "dezessete": 17, "dezoito": 18, "dezenove": 19,
+    "vinte": 20, "trinta": 30, "quarenta": 40, "cinquenta": 50, "sessenta": 60, "setenta": 70,
+    "oitenta": 80, "noventa": 90, "cem": 100, "cento": 100, "duzentos": 200, "trezentos": 300,
+    "quatrocentos": 400, "quinhentos": 500, "seiscentos": 600, "setecentos": 700, "oitocentos": 800,
+    "novecentos": 900,
+}
+_PALAVRA_NUMERO = "|".join(sorted(UNIDADES_EXTENSO, key=len, reverse=True))
+_EXTENSO = rf"(?:{_PALAVRA_NUMERO})(?:\s+e\s+(?:{_PALAVRA_NUMERO}))*"
+
+
+def _numero_por_extenso(texto: str) -> int:
+    """'quarenta e dois' -> 42; 'cento e vinte' -> 120."""
+    return sum(UNIDADES_EXTENSO[p] for p in re.split(r"\s+e\s+", texto.lower().strip()))
 
 
 # =============================================================== 1. leitura dos canais
@@ -121,13 +141,25 @@ def extrair(texto: str) -> dict:
         "fornecedor_citado": None, "data": None, "data_texto": None, "mes": None,
         "valor_exato": None, "valor_aproximado": None, "valor_aproximado_tolerancia": None,
         "forma": None, "folha": False,
-        "referencia_relativa": None,
+        "referencia_relativa": None, "protocolo": None, "varios_comprovantes": False,
     }
     motivos = []
 
     def consumir(m: re.Match) -> None:
         nonlocal resto
         resto = resto[: m.start()] + " " * (m.end() - m.start()) + resto[m.end():]
+
+    # Protocolo citado: "PAG-2026-000123" (aceita espaço no lugar do hífen e minúsculas).
+    if m := re.search(r"\bPAG[-\s]?(\d{4})[-\s]?(\d{6})\b", resto, re.IGNORECASE):
+        achados["protocolo"] = f"PAG-{m[1]}-{m[2]}"
+        consumir(m)
+
+    # Vários comprovantes de uma vez: "todos os comprovantes", "os comprovantes de setembro",
+    # "o da Praça ... e também o da NuvemBR". Só sinaliza (nada é consumido): o Ledger atende um
+    # por pedido e pergunta qual.
+    varios = r"\bcomprovantes\b|\btod[oa]s\s+[oa]s\b|\btamb[ée]m\s+[oa]s?\s+(?:comprovantes?\s+)?d[oa]s?\b"
+    if re.search(varios, resto, re.IGNORECASE):
+        achados["varios_comprovantes"] = True
 
     # Folha: "folha de outubro" ou "folha de pagamento de 10/2026" (mês de referência, não data).
     folha_com_mes = rf"\bfolha(?: de pagamento)?(?: de| referente a)?\s+(?:(\d{{1,2}})/(\d{{4}})|({_MES}))\b"
@@ -140,13 +172,20 @@ def extrair(texto: str) -> dict:
         consumir(m)
         motivos.append("folha_sem_mes")
 
-    # Valor aproximado: "cerca de R$ 8,2 mil", "uns R$ 3,9 mil". Guardado à parte do exato.
-    if m := re.search(r"(?:\b(?:cerca de|uns|umas|aproximadamente|por volta de|em torno de)\s+)?"
-                      r"(?:R\$\s*)?(\d+(?:,\d+)?)\s*mil\b", resto, re.IGNORECASE):
-        achados["valor_aproximado"] = round(float(m[1].replace(",", ".")) * 1000, 2)
+    # Valor aproximado: "cerca de R$ 8,2 mil", "uns R$ 3,9 mil", "uns quarenta e dois mil e pouco".
+    # Guardado à parte do exato.
+    if m := re.search(rf"(?:\b(?:cerca de|uns|umas|aproximadamente|por volta de|em torno de)\s+)?"
+                      rf"(?:R\$\s*)?(\d+(?:,\d+)?|{_EXTENSO})\s*mil\b(\s+e\s+pouco)?", resto, re.IGNORECASE):
+        if m[1][0].isdigit():
+            milhares = float(m[1].replace(",", "."))
+            casas = len(m[1].split(",")[1]) if "," in m[1] else 0
+        else:
+            milhares, casas = _numero_por_extenso(m[1]), 0
         # Tolerância = meia unidade da última casa escrita: "8,2 mil" -> ±50; "8 mil" -> ±500.
-        casas = len(m[1].split(",")[1]) if "," in m[1] else 0
-        achados["valor_aproximado_tolerancia"] = 500 / 10**casas
+        meia = 500 / 10**casas
+        # "e pouco": entre o número dito e a unidade seguinte ("18 mil e pouco" = 18.000 a 19.000)
+        achados["valor_aproximado"] = round(milhares * 1000 + (meia if m[2] else 0), 2)
+        achados["valor_aproximado_tolerancia"] = meia
         consumir(m)
 
     # Datas (todas de 2026): ISO, DD/MM[/AAAA] e "7 de maio".
@@ -200,7 +239,8 @@ def extrair(texto: str) -> dict:
                 consumir(m)
                 break
         else:
-            motivos.append("sem_fornecedor")
+            if not achados["protocolo"]:  # com o protocolo, o fornecedor não faz falta
+                motivos.append("sem_fornecedor")
 
     motivos += _sobras(resto)
     achados["motivos_nao_lido"] = motivos
@@ -237,7 +277,7 @@ def _sobras(resto: str) -> list[str]:
 # campos que uma resposta da pessoa pode trazer e que valem mais que os do pedido original
 _COMPLEMENTAVEIS = (
     "data", "data_texto", "mes", "valor_exato", "valor_aproximado", "valor_aproximado_tolerancia",
-    "forma", "referencia_relativa",
+    "forma", "referencia_relativa", "protocolo",
 )
 
 
@@ -254,6 +294,8 @@ def extrair_conversa(partes: list[str]) -> dict:
     campos = extrair(partes[0]) if partes else extrair("")
     for parte in partes[1:]:
         novo = extrair(parte)
+        # o Ledger perguntou qual comprovante: a resposta escolhe um, a não ser que peça vários de novo
+        campos["varios_comprovantes"] = novo["varios_comprovantes"]
         if novo["mes"] and not novo["data"]:  # só o mês: a data dita antes deixa de valer
             campos["data"] = campos["data_texto"] = None
         if novo["valor_exato"] is not None:

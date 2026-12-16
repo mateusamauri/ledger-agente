@@ -1,6 +1,12 @@
 # Qualidade dos dados — comprovantes
 
-> Gerado por `scripts/atualizar_base.py` em 2026-12-14 15:18:57 (47s). Versão da base **da84db09bb1fad83**; pagamentos até 2026-10-31. Não editar à mão: rode o script de novo.
+> Gerado por `scripts/atualizar_base.py` em 2026-12-15 20:18:52 (48s). Versão da base **da84db09bb1fad83**; pagamentos até 2026-10-31. Não editar à mão: rode o script de novo.
+
+**Resumo:**
+- 175 arquivos lidos (172 inteiros, 3 parciais) dão 149.997 registros; os 48 rodapés batem em contagem e soma, e os 4 invariantes passam.
+- 1.841 protocolos repetidos foram resolvidos (500 pares de 1ª e 2ª via, valendo a 2ª), deixando 148.156 pagamentos, 147.206 com protocolo único.
+- 141.580 pagamentos são confiáveis. Os demais levam marca impeditiva (sem protocolo, linha truncada, CC inexistente, valor ou data impossíveis…) e nunca são enviados.
+- Defeitos de formato (encoding, `&` sem escape, separadores, cabeçalhos variáveis) são reparados e sinalizados; nada é corrigido sem evidência. A tabela "Defeitos, tratamento e destino" detalha cada caso.
 
 ## Parte 1 — Invariantes (portão de publicação)
 
@@ -57,6 +63,49 @@ Rodapés divergentes: 0.
 | xml registros perdidos | 3 |
 
 CC vazio conta só o centro de custo realmente vazio; outros 526 vêm sem hífen (`CCMKT01`) e são padronizados porque o código existe no cadastro.
+
+### Defeitos, tratamento e destino
+
+Um defeito **sinalizado** fica numa marca do registro; se a marca for impeditiva, o pagamento é não confiável e nunca é enviado. Um defeito **descartado** não vira registro (ou o registro se perde). **Corrigido** só com evidência, e a correção fica no registro.
+
+| Defeito | Ocorrências | Tratamento | Destino |
+|---|---:|---|---|
+| XML declara ISO-8859-1, mas é UTF-8 | 5 arquivos | decodificado pelos bytes, não pela declaração | corrigido, sem perda |
+| XML com `&` sem escape | 422 blocos | reparo bloco a bloco | sinalizado (`xml_reparado`); pode ser enviado |
+| XML com tag sem fechamento | 6 blocos | reparo bloco a bloco | sinalizado (`xml_reparado`); pode ser enviado |
+| XML cortado no meio do último registro | 3 registros | bloco incompleto não é lido; arquivo fica como *parcial* | descartado |
+| TXT em cp1252 | 8 arquivos | detecção da codificação | corrigido, sem perda |
+| TXT com linha vazia | 98 linhas | ignorada | descartado (não é dado) |
+| TXT com cabeçalho repetido no meio | 9 linhas | ignorado | descartado (não é dado) |
+| TXT com separador faltando (campos grudados) | 93 linhas | campos separados pelo formato esperado | sinalizado (`linha_reparada`); pode ser enviado |
+| TXT com separador duplicado (`||`) | 68 linhas | separador extra removido | sinalizado (`linha_reparada`); pode ser enviado |
+| TXT de largura fixa truncado | 64 linhas | mantido o que deu para ler | sinalizado (`linha_truncada`); não confiável, nunca é enviado |
+| Rodapé TOTAL (TXT e Excel) | 48 rodapés | conferido contra a contagem e a soma lidas | descartado como registro; usado na conferência |
+| Excel com cabeçalho entre as linhas 1 e 5 e nomes de coluna variados | 49 abas | cabeçalho procurado e colunas mapeadas por nome | corrigido, sem perda |
+| Excel com aba oculta `aux` (mapa de formas) | 9 abas | não é pagamento | descartado (não é dado) |
+| Excel com linha vazia | 65 linhas | ignorada | descartado (não é dado) |
+| Protocolo em 1ª e 2ª via | 500 protocolos | prevalece a 2ª via, com o arquivo dela | deduplicado; a 1ª via fica só em `registros` |
+| Protocolo copiado (outro arquivo ou mesmo arquivo) | 1.341 protocolos | cópias fundidas; prevalece a com menos marcas impeditivas | deduplicado |
+| Cópias da mesma via que discordam | 0 | nenhuma escolhida | sinalizado (`conflito_entre_copias`); não confiável, nunca é enviado |
+| Registro sem protocolo | 950 | mantido | sinalizado (`sem_protocolo`); não confiável, nunca é enviado |
+| CNPJ com letra O no lugar de 0 | 626 | trocado só se o resultado existe no cadastro | corrigido (em `correcoes`) |
+| CNPJ vazio ou malformado | 2.446 | recuperado pelo nome, se bate com um único fornecedor do cadastro | corrigido (em `correcoes`) |
+| CNPJ vazio ou malformado sem evidência para corrigir | 64 | mantido | sinalizado (`cnpj_ausente` ou `cnpj_invalido`); não confiável, nunca é enviado |
+| Fornecedor fora do cadastro | 1.265 | mantido; sem CC, a política escala | sinalizado (`fornecedor_fora_cadastro`); pode ser enviado |
+| Data impossível (mês 13, 31/04, ano 0202…) | 1.042 | não corrigida | sinalizado (`data_invalida`); não confiável, nunca é enviado |
+| Data vazia | 1.204 | não corrigida | sinalizado (`data_ausente`); não confiável, nunca é enviado |
+| Valor vazio | 1.146 | não corrigido | sinalizado (`valor_ausente`); não confiável, nunca é enviado |
+| Valor negativo | 454 | não corrigido | sinalizado (`valor_negativo`); não confiável, nunca é enviado |
+| Valor zero | 323 | não corrigido | sinalizado (`valor_zero`); não confiável, nunca é enviado |
+| Valor acima de R$ 1 milhão fora a folha (vírgula perdida) | 102 | corrigido só se outra cópia confirma (0) | sinalizado (`valor_suspeito_x100`); não confiável, nunca é enviado |
+| CC vazio | 1.605 | a política usa o CC padrão do fornecedor | sinalizado (`cc_ausente`); pode ser enviado |
+| CC em formato curto (`CCMKT01`, `MKT-03`) | 1.489 | padronizado só se o código existe no cadastro | corrigido (em `correcoes`) |
+| CC inexistente no cadastro (`CC-FIN-97`) | 1.479 | não corrigido | sinalizado (`cc_invalido`); não confiável, nunca é enviado |
+| Forma de pagamento com 12 grafias (Pix, TED, boleto…) | – | padronizada para PIX, TED ou BOLETO | corrigido, sem perda |
+| Forma de pagamento vazia | 64 | mantida vazia | sinalizado (`forma_ausente`); pode ser enviado |
+| Via não informada | 64 | assumida a 1ª via | sinalizado (`via_ausente`); pode ser enviado |
+| Nome com mojibake (UTF-8 lido como cp1252) | 0 | evitado ao ler cada arquivo na sua codificação; o que restar é corrigido no nome | corrigido (em `correcoes`) |
+| Nome com erro de digitação, truncado em 40 caracteres ou com espaços duplos | – | normalizado para comparação; o nome é achado por semelhança (rapidfuzz) | mantido; o pedido usa o CNPJ |
 
 ### Leitura por formato
 
@@ -123,9 +172,9 @@ Um registro pode ter várias marcas. As marcas em **negrito** tornam o pagamento
 | **valor_zero** | 323 | 321 | valor igual a zero |
 | linha_reparada | 161 | 159 | linha TXT com separador faltando ou duplicado, reparada |
 | **valor_suspeito_x100** | 102 | 102 | acima de R$ 1 milhão fora a folha (vírgula decimal perdida?) |
-| via_ausente | 64 | 64 | via não informada (assumida 1ª via) |
 | **linha_truncada** | 64 | 64 | linha de largura fixa cortada antes dos 103 caracteres |
 | forma_ausente | 64 | 64 | forma de pagamento vazia |
+| via_ausente | 64 | 64 | via não informada (assumida 1ª via) |
 | **cnpj_invalido** | 36 | 35 | CNPJ malformado e sem como corrigir com evidência |
 | **cnpj_ausente** | 28 | 28 | CNPJ vazio e sem como recuperar pelo nome |
 

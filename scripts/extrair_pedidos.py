@@ -5,7 +5,7 @@ Uso:
 
 Gera:
     data/processado/pedidos.parquet     pedidos no formato único + campos extraídos
-    docs/extracao_pedidos.md            cobertura da extração (só contagens)
+    data/processado/extracao_pedidos.md cobertura da extração (só contagens)
 E imprime os pedidos que as regras não conseguiram ler (vão para o modelo de linguagem).
 """
 
@@ -25,7 +25,7 @@ from agente_comprovantes.pedidos import ler_e_extrair  # noqa: E402
 
 PASTA_BASE = RAIZ / "data" / "base_candidato"
 SAIDA = RAIZ / "data" / "processado" / "pedidos.parquet"
-RELATORIO = RAIZ / "docs" / "extracao_pedidos.md"
+RELATORIO = SAIDA.parent / "extracao_pedidos.md"
 
 CAMPOS = ("fornecedor_citado", "data", "mes", "valor_exato", "valor_aproximado", "forma",
           "referencia_relativa")

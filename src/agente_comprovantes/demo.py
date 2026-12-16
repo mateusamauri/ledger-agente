@@ -1,7 +1,7 @@
-"""Base sintética de demonstração: pessoas, fornecedores e pagamentos inventados.
+"""Base sintética de teste: pessoas, fornecedores e pagamentos inventados.
 
-Serve para mostrar o Ledger sem nenhum dado de ninguém (capturas de tela, banca) e para testar o
-chat de ponta a ponta sem a base do case. Os arquivos passam pelo mesmo caminho da base real:
+Serve para testar o chat de ponta a ponta sem a base do case e para as capturas de tela, sem
+nenhum dado de ninguém. Os arquivos passam pelo mesmo caminho da base real:
 um TXT no layout `;` com cabeçalho é lido por `atualizacao.atualizar`, que padroniza, confere os
 invariantes e publica `pagamentos.parquet` + `versao.json`.
 
@@ -133,12 +133,12 @@ def gravar_cadastro(caminho: Path) -> None:
 
 
 def criar_base_demo(pasta: Path) -> dict:
-    """Monta a base de demonstração em `pasta` e publica a primeira versão.
+    """Monta a base sintética de teste em `pasta` e publica a primeira versão.
 
-    pasta/entrada/        arquivos de pagamento (onde o demo_dado_novo.py põe os novos)
+    pasta/entrada/        arquivos de pagamento
     pasta/cadastro.xlsx   cadastro fictício
     pasta/processado/     base publicada (pagamentos.parquet, versao.json...)
-    pasta/saida/          rastros e fila do chat da demonstração
+    pasta/saida/          rastros e fila do chat
     """
     pasta = Path(pasta)
     caminhos = caminhos_demo(pasta)
@@ -147,7 +147,7 @@ def criar_base_demo(pasta: Path) -> dict:
     caminhos["saida"].mkdir(parents=True, exist_ok=True)
     r = atualizar(caminhos["entrada"], caminhos["cadastro"], caminhos["processado"])
     if r.codigo != 0:
-        raise RuntimeError(f"base de demonstração não publicada: {r.situacao} {r.falhas}")
+        raise RuntimeError(f"base sintética de teste não publicada: {r.situacao} {r.falhas}")
     return caminhos
 
 

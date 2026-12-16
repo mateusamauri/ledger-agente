@@ -1,6 +1,6 @@
 """Ferramentas determinísticas que o agente (ou o decisor por regras) pode chamar.
 
-- identificar_fornecedor(nome_citado)  -> candidatos com nota e confiança (alta/baixa/nenhum)
+- identificar_fornecedor(nome_citado)  -> candidatos com nota e confiança (alta/ambigua/baixa/nenhum)
 - buscar_pagamentos(cnpj, ...)          -> pagamentos da base deduplicada (2ª via já prevalece)
 - consultar_solicitante(id_pedido)      -> nome e área, sempre do cadastro
 - checar_permissao(area, pagamento)     -> regras 1 e 2 da política
@@ -29,13 +29,22 @@ from .normalizacao import chave_nome
 AREAS_FOLHA = {"RH", "Finanças"}
 
 # Cortes da comparação aproximada (fuzz.ratio, 0 a 100), medidos nos 811 nomes citados que não
-# batem exato com o cadastro (ver docs/log_uso_ia.md):
+# batem exato com o cadastro:
 #   - erro de digitação: primeira palavra >= 88,9 e nome inteiro >= 96,8;
 #   - inexistente mais parecido: "Marujo" ~ "Araujo" = 83,3 (nome inteiro <= 72,3).
 CORTE_SUPERIOR = 88.0  # primeira palavra: acima disto, pode ser alta
 CORTE_INFERIOR = 80.0  # primeira palavra: abaixo disto, nenhum
 CORTE_NOME_INTEIRO = 90.0  # o nome inteiro precisa confirmar para ser alta
 MARGEM_EMPATE = 2.0  # dois candidatos a menos de 2 pontos: ambíguo -> baixa
+
+# Sufixo societário no fim do nome (já em chave_nome: maiúsculas, sem acento). "Praça Logística"
+# sem sufixo pode ser a ME, a Ltda ou a S.A.: o nome-base é o mesmo.
+SUFIXO = re.compile(r"\s+(ME|LTDA|S\.?\s?A\.?|SA|EPP|EIRELI)\.?$")
+
+
+def nome_base(chave: str) -> str:
+    """O nome sem o sufixo societário: 'PRACA LOGISTICA ME' -> 'PRACA LOGISTICA'."""
+    return SUFIXO.sub("", chave)
 
 
 class Ferramentas:
@@ -151,6 +160,15 @@ class Ferramentas:
         if melhor["nota_primeira_palavra"] >= CORTE_SUPERIOR and melhor["nota_nome"] >= CORTE_NOME_INTEIRO:
             if len(candidatos) > 1 and candidatos[1]["nota_nome"] >= melhor["nota_nome"] - MARGEM_EMPATE:
                 return _identificacao("baixa", "dois fornecedores quase empatados", candidatos[:5])
+            # citado sem sufixo ("Praça Logística") e o cadastro tem o mesmo nome com sufixos
+            # diferentes (ME, Ltda, S.A.): não dá para saber qual; o Ledger pergunta
+            if not SUFIXO.search(chave):
+                base = nome_base(chave_nome(melhor["nome"]))
+                irmaos = [r for r in referencias if nome_base(r["chave"]) == base]
+                if len(irmaos) > 1:
+                    irmaos.sort(key=lambda r: r["nome"])
+                    metodo = "nome sem sufixo: mais de um fornecedor com esse nome"
+                    return _identificacao("ambigua", metodo, [_cand(r, 100, 100) for r in irmaos])
             return _identificacao("alta", "erro de digitação confirmado pelo nome inteiro", candidatos[:5])
         return _identificacao(
             "baixa", "zona cinzenta: parecido, mas sem confirmação suficiente", candidatos[:5]
@@ -172,11 +190,13 @@ class Ferramentas:
         folha: bool = False,
         ordenar_por: str | None = None,
         sentido: str = "crescente",
+        protocolo: str | None = None,
     ) -> list[dict]:
         """Pagamentos da base deduplicada que atendem aos filtros informados.
 
         Intervalo (data_inicio/data_fim) serve para "semana do dia 10", "início de março"...
         Folha: busca pelo CC-RH-02 ou pelo CNPJ da folha e pelo mês de referência.
+        Protocolo citado no pedido ("PAG-2026-000123"): filtra por ele; o CNPJ fica opcional.
         Devolve também os não confiáveis (campo `confiavel`); quem decide é a política.
         ordenar_por ("data" ou "valor") e sentido ("crescente" ou "decrescente"): a ordem da lista
         devolvida. Sem ordenar_por, a ordem é por data e protocolo. Registros sem o campo da
@@ -194,8 +214,11 @@ class Ferramentas:
         elif cnpj:
             condicoes.append("cnpj = ?")
             params.append(cnpj)
-        else:
+        elif not protocolo:
             return []
+        if protocolo:
+            condicoes.append("protocolo = ?")
+            params.append(protocolo.strip().upper())
         if data and not folha:
             condicoes.append("data = ?")
             params.append(data)

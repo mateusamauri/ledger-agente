@@ -18,9 +18,14 @@ Por isso:
 
 import re
 
+from .base import CC_FOLHA, CNPJ_FOLHA
 from .normalizacao import ultimos_digitos_conta
 
 MAX_LINHAS = 5
+NOMES_DOS_MESES = (
+    "janeiro", "fevereiro", "março", "abril", "maio", "junho",
+    "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+)
 
 
 def formatar_valor(valor: float) -> str:
@@ -40,8 +45,14 @@ def rascunho_enviar(solicitante: str, pagamento: dict) -> str:
         destino = f"Conta de destino com final {final}."
     else:
         destino = ""
+    if (pagamento.get("cnpj") == CNPJ_FOLHA or pagamento.get("cc") == CC_FOLHA) and pagamento.get("data"):
+        # a folha de um mês é paga no dia 5 desse mês (05/10 = folha de outubro)
+        mes = NOMES_DOS_MESES[pagamento["data"].month - 1]
+        abertura = f"Segue o comprovante da folha de pagamento de {mes}."
+    else:
+        abertura = f"Segue o comprovante do pagamento a {fornecedor}."
     linhas = [
-        f"Olá, {primeiro_nome(solicitante)}! Segue o comprovante do pagamento a {fornecedor}.",
+        f"Olá, {primeiro_nome(solicitante)}! {abertura}",
         f"Data: {data} · Valor: {formatar_valor(pagamento['valor'])} · Protocolo: {pagamento['protocolo']}.",
         destino,
         "Qualquer dúvida, estamos à disposição.",
@@ -60,11 +71,24 @@ def rascunho_pedir_informacao(solicitante: str, falta: str) -> str:
     )
 
 
+def rascunho_um_por_pedido(solicitante: str) -> str:
+    """Pedido de vários comprovantes de uma vez: o Ledger atende um por pedido e pergunta qual."""
+    return "\n".join(
+        [
+            f"Olá, {primeiro_nome(solicitante)}! Enviamos um comprovante por pedido.",
+            "Qual deles você quer agora? Pode nos informar o fornecedor e a data ou o valor do pagamento?",
+            "Os outros você pode pedir em seguida, um de cada vez.",
+        ]
+    )
+
+
 # Motivos que podem ser explicados: todos decididos antes da busca, só com o texto do pedido,
 # o cadastro e regras públicas. Nenhum outro motivo vai ao solicitante.
 MOTIVOS_PUBLICOS = {
     "folha": "Comprovantes da folha de pagamento só podem ser enviados às áreas de RH e Finanças.",
-    "referencia_relativa": 'Não localizamos pagamentos por referências como "ontem"; precisamos da data.',
+    "referencia_relativa": (
+        'Não localizamos pagamentos por referências como "ontem" ou "semana passada"; precisamos da data.'
+    ),
     "fornecedor": "Não identificamos o fornecedor citado no nosso cadastro de fornecedores.",
     "limite_voltas": "Não conseguimos identificar o pagamento ao longo da nossa conversa.",
 }

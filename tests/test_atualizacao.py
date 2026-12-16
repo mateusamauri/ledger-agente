@@ -401,3 +401,27 @@ def test_entrada_vem_da_variavel_de_ambiente(ambiente, comando, monkeypatch):
     assert modulo.main([]) == 0
     assert (saida / "versao.json").exists()
     assert (entrada / "a.txt").exists()  # nada é movido nem apagado
+
+
+def test_relatorio_traz_a_tabela_de_defeitos_com_tratamento_e_destino(ambiente):
+    """O enunciado pede, para cada defeito: o tratamento e se foi sinalizado ou descartado."""
+    entrada, cad, saida = ambiente
+    txt(entrada, "bom.txt", [linha(1), "", linha(2)])
+    atualizar(entrada, cad, saida)
+    relatorio = (saida / "qualidade_dados.md").read_text(encoding="utf-8")
+    assert "### Defeitos, tratamento e destino" in relatorio
+    assert "| Defeito | Ocorrências | Tratamento | Destino |" in relatorio
+    assert "| TXT com linha vazia | 1 linhas | ignorada | descartado (não é dado) |" in relatorio
+    assert "sinalizado (`sem_protocolo`); não confiável, nunca é enviado" in relatorio
+
+
+def test_relatorio_comeca_com_resumo_calculado_da_base(ambiente):
+    """O resumo do topo é escrito pelo gerador: não some quando a base é montada de novo."""
+    entrada, cad, saida = ambiente
+    txt(entrada, "bom.txt", [linha(1), linha(2)])
+    atualizar(entrada, cad, saida)
+    relatorio = (saida / "qualidade_dados.md").read_text(encoding="utf-8")
+    topo = relatorio.split("## Parte 1")[0]
+    assert "**Resumo:**" in topo
+    assert "1 arquivos lidos (1 inteiros) dão 2 registros" in topo
+    assert sum(1 for x in topo.splitlines() if x.startswith("- ")) == 4

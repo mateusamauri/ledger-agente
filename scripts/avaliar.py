@@ -184,7 +184,7 @@ def gravar_rastros(r: dict, modelo: str, conjunto: str) -> Path:
 def main() -> None:
     args = argparse.ArgumentParser()
     args.add_argument("--reescritos", action="store_true", help="só regras: usar os 60 reescritos")
-    args.add_argument("--agente", help="modelo do agente, ex.: claude-haiku-5-5 ou ollama:qwen2.5")
+    args.add_argument("--agente", help="modelo do agente, ex.: claude-haiku-5-5")
     args.add_argument("--esforco", default="medium", help="effort do Claude (low/medium/high)")
     args.add_argument("--paralelo", type=int, default=5)
     args.add_argument("--limite", type=int, help="usar só os N primeiros pedidos de cada conjunto")

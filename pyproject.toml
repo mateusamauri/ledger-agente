@@ -14,7 +14,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-local = ["ollama"]
 api = ["fastapi", "uvicorn"]  # a API e a página do chat
 
 [dependency-groups]

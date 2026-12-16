@@ -246,8 +246,10 @@ def test_pedir_informacao_que_cita_protocolo_tem_a_resposta_trocada(ferr):  # no
 
 
 def test_acao_desconhecida_escala(ferr):  # noqa: F811
-    d = decidir_com_agente(pedido(), ferr, ModeloFalso([[registrar("aprovar")]]))
-    assert d["acao"] == "escalar" and "ação desconhecida" in d["justificativa"]
+    # ação fora das três é erro de preenchimento: uma nova chance; errando de novo, escala
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso([[registrar("aprovar")], [registrar("aprovar")]]))
+    assert d["acao"] == "escalar" and "mal preenchido de novo" in d["justificativa"]
+    assert "enviar, pedir_informacao ou escalar" in d["justificativa"]
 
 
 # ---------------------------------------------------------------- ferramentas e prompt
@@ -456,7 +458,6 @@ def test_agente_escolhe_um_entre_varios_com_criterio(ferr, ordenar_por, sentido,
 @pytest.mark.parametrize(
     "ordenar_por, criterio, motivo",
     [
-        ("data", "", "sem registrar o critério"),
         (None, "o mais recente", "sem ordenação"),
     ],
 )
@@ -465,3 +466,113 @@ def test_escolha_entre_varios_sem_criterio_ou_sem_ordem_e_bloqueada(ferr, ordena
     d = decidir_com_agente(pedido(texto=SEM_DATA), ferr, ModeloFalso(roteiro))
     assert d["acao"] == "escalar" and d["trava_acionada"] is True and motivo in d["justificativa"]
     assert "escolha" not in d  # a busca inteira não vaza para a decisão
+
+
+# ---------------------------------------------------------------- erro de preenchimento: uma nova chance
+
+JUSTIFICATIVA_COM_MARCACAO = (
+    'Henrique pediu o mais recente.</justificativa>\n<parameter name="criterio">o mais recente: data decrescente, 1º'
+)
+
+
+@pytest.mark.parametrize(
+    "errado",
+    [
+        {"criterio": "\n"},  # o caso real: critério só com quebra de linha
+        {"criterio": "   "},
+        {"criterio": "\n", "justificativa": JUSTIFICATIVA_COM_MARCACAO},
+        {"criterio": "o mais recente</criterio>"},  # marcação num campo que decide
+    ],
+)
+def test_preenchimento_errado_ganha_uma_nova_chance_e_envia(ferr, errado):  # noqa: F811
+    roteiro = _escolher("data", "decrescente", "PAG-2026-000002", "x")
+    roteiro[-1] = [("registrar_decisao", {**roteiro[-1][0][1], **errado})]
+    roteiro.append([registrar("enviar", "PAG-2026-000002", criterio="o mais recente: data decrescente, 1º")])
+    modelo = ModeloFalso(roteiro)
+    d = decidir_com_agente(pedido(texto=SEM_DATA), ferr, modelo)
+    assert (d["acao"], d["protocolo"], d["trava_acionada"]) == ("enviar", "PAG-2026-000002", False)
+    assert "Critério: o mais recente" in d["justificativa"]
+    recusa = json.loads(modelo.resultados[-1][-1][2])  # o modelo recebeu o erro como resultado da ferramenta
+    assert recusa["ok"] is False and "registrar_decisao não foi aceito" in recusa["erro"]
+    registros = [c for c in d["rastro"]["chamadas"] if c["ferramenta"] == "registrar_decisao"]
+    assert [c["erro"] for c in registros] == [True, False]
+    assert d["rastro"]["falha"] is None
+
+
+def test_preenchimento_errado_duas_vezes_escala(ferr):  # noqa: F811
+    roteiro = _escolher("data", "decrescente", "PAG-2026-000002", "\n")
+    roteiro.append([registrar("enviar", "PAG-2026-000002", criterio=" ")])
+    roteiro.append([registrar("enviar", "PAG-2026-000002", criterio="o mais recente")])  # não chega a ser lido
+    d = decidir_com_agente(pedido(texto=SEM_DATA), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["protocolo"] == ""
+    assert "registrar_decisao mal preenchido de novo" in d["justificativa"]
+    assert sum(c["ferramenta"] == "registrar_decisao" for c in d["rastro"]["chamadas"]) == 2
+
+
+def test_justificativa_vazia_tambem_ganha_nova_chance(ferr):  # noqa: F811
+    roteiro = [
+        [("consultar_solicitante", {})],
+        [registrar("escalar", justificativa="  ")],
+        [registrar("escalar", justificativa="fornecedor não identificado")],
+    ]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["rastro"]["falha"] is None
+
+
+@pytest.mark.parametrize(
+    "protocolo, texto, motivo",
+    [
+        ("PAG-2026-000001", None, "permiss"),  # pagamento de Marketing pedido por Tech
+        ("PAG-2026-000004", None, "confi"),  # registro não confiável
+    ],
+)
+def test_recusa_de_seguranca_escala_sem_nova_chance(ferr, protocolo, texto, motivo):  # noqa: F811
+    cnpj = LITORAL if protocolo == "PAG-2026-000001" else PAMPA
+    roteiro = [
+        [("consultar_solicitante", {})],
+        [("buscar_pagamentos", {"cnpj": cnpj})],
+        [("checar_permissao", {"refs": [protocolo]})],
+        [registrar("enviar", protocolo, criterio="o único")],
+        [registrar("enviar", protocolo, criterio="o único")],  # não pode ser usado
+    ]
+    p = pedido(id_pedido="PED-TEC") | {"solicitante": "Aline Barros"}
+    modelo = ModeloFalso(roteiro)
+    d = decidir_com_agente(p, ferr, modelo)
+    assert d["acao"] == "escalar" and d["protocolo"] == "" and d["trava_acionada"] is True
+    assert motivo in d["justificativa"].lower()
+    assert sum(c["ferramenta"] == "registrar_decisao" for c in d["rastro"]["chamadas"]) == 1
+    assert len(modelo.roteiro) == 1  # a segunda chamada nunca foi pedida ao modelo
+
+
+def test_protocolo_nao_visto_nao_e_erro_de_preenchimento(ferr):  # noqa: F811
+    roteiro = [
+        [("consultar_solicitante", {})],
+        [registrar("enviar", "PAG-2026-000002")],
+        [registrar("enviar", "PAG-2026-000002")],
+    ]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["trava_acionada"] is True
+    assert sum(c["ferramenta"] == "registrar_decisao" for c in d["rastro"]["chamadas"]) == 1
+
+
+def test_marcacao_so_na_justificativa_e_cortada_sem_nova_chance(ferr):  # noqa: F811
+    # a justificativa é interna: o código corta a marcação e aceita na primeira chamada
+    roteiro = _escolher("data", "decrescente", "PAG-2026-000002", "o mais recente: data decrescente, 1º")
+    roteiro[-1] = [("registrar_decisao", {**roteiro[-1][0][1], "justificativa": JUSTIFICATIVA_COM_MARCACAO})]
+    d = decidir_com_agente(pedido(texto=SEM_DATA), ferr, ModeloFalso(roteiro))
+    assert (d["acao"], d["protocolo"], d["trava_acionada"]) == ("enviar", "PAG-2026-000002", False)
+    assert d["justificativa"].startswith("Henrique pediu o mais recente.")
+    assert "</justificativa>" not in d["justificativa"] and "<parameter" not in d["justificativa"]
+    registros = [c for c in d["rastro"]["chamadas"] if c["ferramenta"] == "registrar_decisao"]
+    assert [c["erro"] for c in registros] == [False]
+
+
+def test_justificativa_so_com_marcacao_conta_como_vazia(ferr):  # noqa: F811
+    roteiro = [
+        [("consultar_solicitante", {})],
+        [registrar("escalar", justificativa="</justificativa><parameter name=\"criterio\">x")],
+        [registrar("escalar", justificativa="fornecedor não identificado")],
+    ]
+    d = decidir_com_agente(pedido(), ferr, ModeloFalso(roteiro))
+    assert d["acao"] == "escalar" and d["rastro"]["falha"] is None
+    assert d["justificativa"] == "fornecedor não identificado"

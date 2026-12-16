@@ -3,9 +3,9 @@
 Uso:
     python scripts/servidor.py [--host 127.0.0.1] [--port 8000]
 
-Abre em http://127.0.0.1:8000. A configuração vem das variáveis de ambiente (e do .env):
-PASTA_PROCESSADO, CADASTRO, PASTA_SAIDA, ANTHROPIC_API_KEY, MODELO, OLLAMA_HOST, LEDGER_MOTOR e
-LEDGER_VISAO_FINANCEIRO=1 (o "Como decidi"; ver agente_comprovantes/api.py).
+Abre em http://127.0.0.1:8000. Com ANTHROPIC_API_KEY (no .env), o motor é o Claude (Haiku);
+sem ela, as regras. O "Como decidi" aparece só para quem entrou e é da área Finanças.
+Pastas, se precisar trocar: PASTA_PROCESSADO, CADASTRO e PASTA_SAIDA (ver agente_comprovantes/api.py).
 
 O mesmo servidor, direto pelo uvicorn:
     uvicorn agente_comprovantes.api:criar_app_do_ambiente --factory
@@ -25,7 +25,7 @@ from agente_comprovantes.api import criar_app_do_ambiente  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 para aceitar conexões de fora (Docker)")
+    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 para aceitar conexões de outras máquinas")
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args()
     try:
@@ -33,8 +33,7 @@ def main() -> int:
     except FileNotFoundError as e:
         print(f"Não consegui abrir a base: {e}.", file=sys.stderr)
         print(
-            "Monte a base com 'python scripts/atualizar_base.py', ou rode "
-            "'python scripts/demo_dado_novo.py' para uma base de demonstração.",
+            "Monte a base com 'python scripts/construir_base.py' ou 'python scripts/atualizar_base.py'.",
             file=sys.stderr,
         )
         return 2

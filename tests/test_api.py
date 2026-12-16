@@ -1,6 +1,6 @@
 """API do Ledger (FastAPI), de ponta a ponta com o TestClient: sem chave, sem rede, sem navegador.
 
-Usa a base sintética de demonstração. O núcleo é o mesmo do chat (tests/test_chat.py); aqui o
+Usa a base sintética de teste. O núcleo é o mesmo do chat (tests/test_chat.py); aqui o
 foco é a casca: sessão, identidade vinda do servidor, o que sai da API e as proteções da web.
 """
 
@@ -21,6 +21,7 @@ from .test_chat import ModeloFalso, _roteiro_ambiguo  # noqa: E402
 
 BIA = "bia.teixeira@demo.example"  # Marketing
 CAIO = "caio.nunes@demo.example"  # Tech
+DUDA = "duda.prado@demo.example"  # Finanças: vê o "Como decidi"
 
 
 @pytest.fixture
@@ -28,17 +29,12 @@ def caminhos(tmp_path):
     return demo.criar_base_demo(tmp_path / "demo")
 
 
-def cliente(
-    caminhos, visao_financeiro=False, ambiente=None, fabrica_cliente=None, motor_servidor="regras"
-) -> TestClient:
+def cliente(caminhos, ambiente=None, fabrica_cliente=None) -> TestClient:
     app = api.criar_app(
         caminhos["processado"],
         caminhos["cadastro"],
         caminhos["saida"],
-        visao_financeiro=visao_financeiro,
-        motor_servidor=motor_servidor,
         ambiente=ambiente if ambiente is not None else {},  # sem chave, mesmo que haja .env
-        checar_ollama=lambda host: (False, "fora do ar"),
         fabrica_cliente=fabrica_cliente,
     )
     return TestClient(app)
@@ -87,19 +83,16 @@ def test_cookie_de_sessao_e_httponly_e_samesite_strict(caminhos):
     assert "marketing" not in cookie and "bia" not in cookie  # só um identificador aleatório
 
 
-def test_sem_a_variavel_a_sessao_nao_mostra_motores(caminhos):
+def test_a_sessao_nao_mostra_motor_nem_visao_interna_fora_de_financas(caminhos):
     s = entrar(cliente(caminhos)).get("/api/sessao").json()
     assert s["pessoa"] == {"email": BIA, "nome": "Bia Teixeira", "area": "Marketing"}
-    assert s["visao_financeiro"] is False
-    assert "motores" not in s and "motor_padrao" not in s
+    assert s["visao_interna"] is False
+    assert set(s) == {"pessoa", "visao_interna", "max_caracteres", "base"}  # nada de motores
 
 
-def test_com_a_variavel_a_sessao_mostra_motores_sem_quebrar_quando_falta_algum(caminhos):
-    s = entrar(cliente(caminhos, visao_financeiro=True)).get("/api/sessao").json()
-    assert s["motor_padrao"] == "regras" and s["visao_financeiro"] is True
-    disponivel = {m["id"]: m["disponivel"] for m in s["motores"]}
-    assert disponivel == {"regras": True, "ollama": False, "claude": False}
-    assert all(m["aviso"] for m in s["motores"] if not m["disponivel"])
+def test_a_sessao_de_quem_e_de_financas_tem_a_visao_interna(caminhos):
+    s = entrar(cliente(caminhos), DUDA).get("/api/sessao").json()
+    assert s["pessoa"]["area"] == "Finanças" and s["visao_interna"] is True
 
 
 # ---------------------------------------------------------------- as três ações
@@ -161,7 +154,6 @@ def test_limite_de_voltas_com_modelo_falso(caminhos):
             caminhos,
             ambiente={"ANTHROPIC_API_KEY": "x"},
             fabrica_cliente=lambda m: modelo,
-            motor_servidor="claude",
         )
     )
     cid = conversa(c)
@@ -210,22 +202,26 @@ def test_trocar_de_pessoa_descarta_a_sessao_anterior(caminhos):
 SEGREDOS_DA_OUTRA_AREA = ("PAG-2026-900003", "12.900", "12900", "CC-TEC-01", "Tech", "23790")
 
 
-def test_sem_a_variavel_nenhuma_resposta_revela_a_busca(caminhos):
-    """Sem LEDGER_VISAO_FINANCEIRO, nada do que a busca encontrou sai da API: nem protocolo,
-    valor ou CC do pagamento de outra área, nem justificativa interna, nem rastro."""
-    c = entrar(cliente(caminhos))
+def test_fora_de_financas_nenhuma_resposta_revela_a_busca(caminhos):
+    """Quem não é de Finanças não recebe nada do que a busca encontrou: nem protocolo, valor ou CC
+    do pagamento de outra área, nem justificativa interna, nem rastro, nem o motor."""
+    for email in (BIA, CAIO):
+        c = entrar(cliente(caminhos), email)
+        pedido = demo.PEDIDO_OUTRA_AREA if email == BIA else demo.PEDIDO_AMBIGUO
+        r = mandar(c, conversa(c), pedido)
+        assert set(r.json()) == {"acao", "rotulo", "resposta", "cartao", "encerrada", "volta", "base"}
+        assert "como_decidi" not in r.text and "justificativa" not in r.text and "motor" not in r.text
+
+    c = entrar(cliente(caminhos), BIA)
     r = mandar(c, conversa(c), demo.PEDIDO_OUTRA_AREA)
-    corpo = r.text
     assert r.json()["acao"] == "escalar"
     for segredo in SEGREDOS_DA_OUTRA_AREA:
-        assert segredo not in corpo, segredo
-    assert set(r.json()) == {"acao", "rotulo", "resposta", "cartao", "encerrada", "volta", "base"}
+        assert segredo not in r.text, segredo
 
     # pergunta: nada dos dois pagamentos candidatos (nem protocolo, nem valor)
     p = mandar(c, conversa(c), demo.PEDIDO_AMBIGUO).text
     for segredo in ("PAG-2026-900001", "PAG-2026-900002", "4.380", "1.215", "CC-MKT-01"):
         assert segredo not in p, segredo
-    assert "como_decidi" not in p and "justificativa" not in p
 
 
 def test_status_da_base_nao_expoe_caminhos_do_servidor(caminhos):
@@ -234,16 +230,31 @@ def test_status_da_base_nao_expoe_caminhos_do_servidor(caminhos):
         assert str(caminhos["cadastro"].name) not in c.get(caminho).text
 
 
-def test_com_a_variavel_a_api_devolve_o_como_decidi(caminhos):
-    c = entrar(cliente(caminhos, visao_financeiro=True))
+def test_quem_e_de_financas_recebe_o_como_decidi_com_o_motor(caminhos):
+    c = entrar(cliente(caminhos), DUDA)
     r = mandar(c, conversa(c), demo.PEDIDO_OUTRA_AREA).json()
+    assert r["acao"] == "escalar"  # Finanças vê como foi decidido, mas não recebe o de Tech
     cd = r["como_decidi"]
     assert "PAG-2026-900003" in json.dumps(cd) and "CC-TEC-01 pertence a Tech" in cd["justificativa"]
     assert [p["ferramenta"] for p in cd["passos"]][0] == "extrair_campos"
-    assert c.get("/api/sessao").json()["visao_financeiro"] is True
+    assert cd["motor"] == "Regras (sem IA)"  # sem chave no servidor
 
 
-# ---------------------------------------------------------------- motor: do servidor, não de quem pede
+def test_a_visao_segue_quem_entrou_na_mesma_sessao(caminhos):
+    """Trocar de pessoa no mesmo navegador troca a visão: ela vem do cadastro, a cada requisição."""
+    c = entrar(cliente(caminhos), DUDA)
+    assert "como_decidi" in mandar(c, conversa(c), demo.PEDIDO_ENVIO).json()
+    entrar(c, BIA)
+    assert "como_decidi" not in mandar(c, conversa(c), demo.PEDIDO_ENVIO).json()
+
+
+def test_o_corpo_da_requisicao_nao_liga_a_visao_interna(caminhos):
+    c = entrar(cliente(caminhos), BIA)
+    r = mandar(c, conversa(c), demo.PEDIDO_OUTRA_AREA, area="Finanças", visao_interna=True, motor="claude")
+    assert r.status_code == 200 and "como_decidi" not in r.json()
+
+
+# ---------------------------------------------------------------- motor: sempre o padrão do servidor
 
 
 def _motor_do_rastro(caminhos) -> str:
@@ -252,74 +263,47 @@ def _motor_do_rastro(caminhos) -> str:
 
 
 def _fabrica_proibida(modelo):
-    raise AssertionError("o navegador não pode escolher o motor sem a visão do financeiro")
+    raise AssertionError("sem chave, o chat não pode chamar o modelo")
 
 
-def test_sem_a_variavel_a_api_ignora_o_motor_vindo_do_navegador(caminhos):
-    c = entrar(cliente(caminhos, ambiente={"ANTHROPIC_API_KEY": "x"}, fabrica_cliente=_fabrica_proibida))
-    r = mandar(c, conversa(c), demo.PEDIDO_ENVIO, motor="claude")
+def test_sem_chave_o_motor_e_regras_e_o_navegador_nao_muda_isso(caminhos):
+    c = entrar(cliente(caminhos, ambiente={}, fabrica_cliente=_fabrica_proibida))
+    r = mandar(c, conversa(c), demo.PEDIDO_ENVIO, motor="claude")  # pedido do navegador: ignorado
     assert r.status_code == 200 and r.json()["acao"] == "enviar"
-    assert _motor_do_rastro(caminhos) == "regras"  # LEDGER_MOTOR (padrão: regras)
+    assert _motor_do_rastro(caminhos) == "regras"
 
 
-def test_sem_a_variavel_vale_o_motor_do_servidor(caminhos):
+def test_com_chave_o_motor_e_o_claude(caminhos):
     modelo = ModeloFalso(_roteiro_ambiguo())
-    c = entrar(
-        cliente(
-            caminhos,
-            ambiente={"ANTHROPIC_API_KEY": "x"},
-            fabrica_cliente=lambda m: modelo,
-            motor_servidor="claude",
-        )
-    )
-    r = mandar(c, conversa(c), demo.PEDIDO_AMBIGUO, motor="regras")  # pedido do navegador: ignorado
-    assert r.json()["acao"] == "pedir_informacao" and _motor_do_rastro(caminhos) == "claude"
+    c = entrar(cliente(caminhos, ambiente={"ANTHROPIC_API_KEY": "x"}, fabrica_cliente=lambda m: modelo), DUDA)
+    r = mandar(c, conversa(c), demo.PEDIDO_AMBIGUO, motor="regras").json()  # pedido do navegador: ignorado
+    assert r["acao"] == "pedir_informacao" and _motor_do_rastro(caminhos) == "claude"
+    assert r["como_decidi"]["motor"].startswith("Claude")
 
 
-def test_motor_do_servidor_indisponivel_cai_para_regras_e_avisa_so_no_log(caminhos, caplog):
-    c = entrar(cliente(caminhos, motor_servidor="claude"))  # sem chave
+def test_claude_que_nao_inicia_cai_para_regras_e_avisa_so_no_log(caminhos, caplog):
+    def fabrica_quebrada(modelo):
+        raise RuntimeError("pacote anthropic ausente")
+
+    c = entrar(cliente(caminhos, ambiente={"ANTHROPIC_API_KEY": "x"}, fabrica_cliente=fabrica_quebrada))
     with caplog.at_level(logging.WARNING, logger="ledger.api"):
         r = mandar(c, conversa(c), demo.PEDIDO_ENVIO)
     assert r.status_code == 200 and r.json()["acao"] == "enviar"
     assert _motor_do_rastro(caminhos) == "regras"
-    assert any("claude indisponível" in m and "ANTHROPIC_API_KEY" in m for m in caplog.messages)
-    for tecnico in ("ANTHROPIC", "indisponível", "claude", "Claude"):
+    assert any("pacote anthropic ausente" in m for m in caplog.messages)
+    for tecnico in ("anthropic", "Claude", "claude"):
         assert tecnico not in r.text  # nada técnico na tela
 
 
-def test_ledger_motor_vem_do_ambiente(caminhos, monkeypatch, tmp_path, caplog):
+def test_servidor_do_ambiente_sem_chave_usa_regras(caminhos, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # sem .env
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("LEDGER_VISAO_FINANCEIRO", raising=False)
-    monkeypatch.setenv("LEDGER_MOTOR", "claude")
     monkeypatch.setenv("PASTA_PROCESSADO", str(caminhos["processado"]))
     monkeypatch.setenv("CADASTRO", str(caminhos["cadastro"]))
     monkeypatch.setenv("PASTA_SAIDA", str(caminhos["saida"]))
     c = entrar(TestClient(api.criar_app_do_ambiente()))
-    with caplog.at_level(logging.WARNING, logger="ledger.api"):
-        assert mandar(c, conversa(c), demo.PEDIDO_ENVIO).json()["acao"] == "enviar"
-    assert _motor_do_rastro(caminhos) == "regras" and "claude indisponível" in caplog.text
-
-
-def test_com_a_variavel_o_financeiro_escolhe_o_motor(caminhos):
-    modelo = ModeloFalso(_roteiro_ambiguo())
-    c = entrar(
-        cliente(
-            caminhos,
-            visao_financeiro=True,
-            ambiente={"ANTHROPIC_API_KEY": "x"},
-            fabrica_cliente=lambda m: modelo,
-        )
-    )
-    r = mandar(c, conversa(c), demo.PEDIDO_AMBIGUO, motor="claude").json()
-    assert r["acao"] == "pedir_informacao" and r["como_decidi"]["motor"].startswith("Claude")
-    assert _motor_do_rastro(caminhos) == "claude"
-
-
-def test_com_a_variavel_motor_indisponivel_e_recusado_sem_quebrar(caminhos):
-    c = entrar(cliente(caminhos, visao_financeiro=True))
-    r = mandar(c, conversa(c), demo.PEDIDO_ENVIO, motor="claude")
-    assert r.status_code == 400 and "ANTHROPIC_API_KEY" in r.json()["detail"]
+    assert mandar(c, conversa(c), demo.PEDIDO_ENVIO).json()["acao"] == "enviar"
+    assert _motor_do_rastro(caminhos) == "regras"
 
 
 # ---------------------------------------------------------------- proteções da web
@@ -371,8 +355,9 @@ def test_a_pagina_nunca_poe_texto_como_html():
     assert "textContent" in js
     html = (api.PASTA_STATIC / "index.html").read_text(encoding="utf-8")
     assert "<script>" not in html and "onclick" not in html.lower()  # nada inline (a CSP bloquearia)
-    # o interruptor da visão do financeiro começa com hidden; o CSS não pode desfazer isso
-    assert 'id="caixa-visao" class="interruptor" hidden' in html
+    # sem seletor de motor nem interruptor: o motor e a visão são decididos no servidor
+    assert 'id="motor"' not in html and 'id="visao"' not in html
+    assert 'id="aviso-visao" class="dica" hidden' in html  # o aviso de Finanças começa escondido
     css = (api.PASTA_STATIC / "estilo.css").read_text(encoding="utf-8")
     assert "[hidden] { display: none !important; }" in css
 

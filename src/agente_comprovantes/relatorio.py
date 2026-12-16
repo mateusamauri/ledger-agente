@@ -116,6 +116,10 @@ def gerar(
         f"({segundos:.0f}s). Versão da base **{versao['versao_base']}**; pagamentos até "
         f"{versao['pagamentos_ate'] or '—'}. Não editar à mão: rode o script de novo.\n"
     )
+    w("**Resumo:**")
+    for linha in resumo(n, situacoes, invariantes):
+        w(f"- {linha}")
+    w("")
 
     w("## Parte 1 — Invariantes (portão de publicação)\n")
     w("Valem para qualquer base. Se uma falhar, a base nova **não** substitui a anterior.\n")
@@ -167,6 +171,18 @@ def gerar(
         f"CC vazio conta só o centro de custo realmente vazio; outros {_n(sem_hifen)} vêm sem hífen "
         "(`CCMKT01`) e são padronizados porque o código existe no cadastro.\n"
     )
+
+    w("### Defeitos, tratamento e destino\n")
+    w(
+        "Um defeito **sinalizado** fica numa marca do registro; se a marca for impeditiva, o "
+        "pagamento é não confiável e nunca é enviado. Um defeito **descartado** não vira registro "
+        "(ou o registro se perde). **Corrigido** só com evidência, e a correção fica no registro.\n"
+    )
+    w("| Defeito | Ocorrências | Tratamento | Destino |")
+    w("|---|---:|---|---|")
+    for linha in tabela_de_defeitos(r, marcas_reg):
+        w("| " + " | ".join(linha) + " |")
+    w("")
 
     w("### Leitura por formato\n")
     w("| Formato | Registros |")
@@ -252,6 +268,128 @@ def gerar(
         )
     w("")
     return "\n".join(sai)
+
+
+def resumo(n: dict, situacoes: Counter, invariantes: list[dict]) -> list[str]:
+    """As 4 linhas do topo do relatório, calculadas da base (valem para qualquer base)."""
+    arquivos = sum(situacoes.values())
+    partes = [f"{_n(situacoes.get('ok', 0))} inteiros"]
+    rotulos = {"parcial": "parciais", "quarentena": "em quarentena", "duplicado": "duplicados"}
+    for situacao, rotulo in rotulos.items():
+        if situacoes.get(situacao):
+            partes.append(f"{_n(situacoes[situacao])} {rotulo}")
+    divergentes = n["rodapes"] - n["rodapes_batendo"]
+    rodapes = (
+        f"os {_n(n['rodapes'])} rodapés batem em contagem e soma"
+        if not divergentes
+        else f"{_n(divergentes)} de {_n(n['rodapes'])} rodapés divergem"
+    )
+    falhas = sum(not i["ok"] for i in invariantes)
+    portao = (
+        f"os {len(invariantes)} invariantes passam"
+        if not falhas
+        else f"{falhas} de {len(invariantes)} invariantes falham"
+    )
+    return [
+        f"{_n(arquivos)} arquivos lidos ({', '.join(partes)}) dão {_n(n['registros_lidos'])} registros; "
+        f"{rodapes}, e {portao}.",
+        f"{_n(n['protocolos_duplicados'])} protocolos repetidos foram resolvidos ({_n(n['pares_de_vias'])} "
+        f"pares de 1ª e 2ª via, valendo a 2ª), deixando {_n(n['pagamentos'])} pagamentos, "
+        f"{_n(n['protocolos_unicos'])} com protocolo único.",
+        f"{_n(n['confiaveis'])} pagamentos são confiáveis. Os demais levam marca impeditiva (sem protocolo, "
+        "linha truncada, CC inexistente, valor ou data impossíveis…) e nunca são enviados.",
+        "Defeitos de formato (encoding, `&` sem escape, separadores, cabeçalhos variáveis) são reparados e "
+        "sinalizados; nada é corrigido sem evidência. A tabela \"Defeitos, tratamento e destino\" detalha "
+        "cada caso.",
+    ]
+
+
+def tabela_de_defeitos(r: ResultadoBase, marcas_reg: Counter) -> list[tuple[str, str, str, str]]:
+    """Uma linha por defeito: (defeito, ocorrências, tratamento, destino), com as contagens desta base."""
+    leitura = r.ocorrencias_leitura
+    xml, txt, excel = (leitura.get(f, Counter()) for f in ("xml", "txt", "excel"))
+    cor = Counter(r.correcoes)
+
+    def marca(nome: str) -> str:
+        if nome in MARCAS_IMPEDITIVAS:
+            return f"sinalizado (`{nome}`); não confiável, nunca é enviado"
+        return f"sinalizado (`{nome}`); pode ser enviado"
+
+    tags = sum(v for k, v in xml.items() if k.startswith("reparo_tag_sem_fechamento"))
+    linhas = [
+        ("XML declara ISO-8859-1, mas é UTF-8", f"{_n(xml['encoding_declarado_divergente'])} arquivos",
+         "decodificado pelos bytes, não pela declaração", "corrigido, sem perda"),
+        ("XML com `&` sem escape", f"{_n(xml['reparo_amp_sem_escape'])} blocos",
+         "reparo bloco a bloco", marca("xml_reparado")),
+        ("XML com tag sem fechamento", f"{_n(tags)} blocos", "reparo bloco a bloco", marca("xml_reparado")),
+        ("XML cortado no meio do último registro", f"{_n(xml['bloco_incompleto_descartado'])} registros",
+         "bloco incompleto não é lido; arquivo fica como *parcial*", "descartado"),
+        ("TXT em cp1252", f"{_n(txt['encoding_cp1252'])} arquivos", "detecção da codificação",
+         "corrigido, sem perda"),
+        ("TXT com linha vazia", f"{_n(txt['linha_vazia'])} linhas", "ignorada", "descartado (não é dado)"),
+        ("TXT com cabeçalho repetido no meio", f"{_n(txt['cabecalho_repetido'])} linhas", "ignorado",
+         "descartado (não é dado)"),
+        ("TXT com separador faltando (campos grudados)", f"{_n(txt['reparo_separador_faltando'])} linhas",
+         "campos separados pelo formato esperado", marca("linha_reparada")),
+        ("TXT com separador duplicado (`||`)", f"{_n(txt['reparo_separador_duplicado'])} linhas",
+         "separador extra removido", marca("linha_reparada")),
+        ("TXT de largura fixa truncado", f"{_n(txt['linha_fixa_truncada'])} linhas",
+         "mantido o que deu para ler", marca("linha_truncada")),
+        ("Rodapé TOTAL (TXT e Excel)", f"{_n(len(r.rodapes))} rodapés",
+         "conferido contra a contagem e a soma lidas", "descartado como registro; usado na conferência"),
+        ("Excel com cabeçalho entre as linhas 1 e 5 e nomes de coluna variados",
+         f"{_n(excel['abas_lidas'])} abas", "cabeçalho procurado e colunas mapeadas por nome",
+         "corrigido, sem perda"),
+        ("Excel com aba oculta `aux` (mapa de formas)", f"{_n(excel['aba_aux_ignorada'])} abas",
+         "não é pagamento", "descartado (não é dado)"),
+        ("Excel com linha vazia", f"{_n(excel['linha_vazia'])} linhas", "ignorada",
+         "descartado (não é dado)"),
+        ("Protocolo em 1ª e 2ª via", f"{_n(r.duplicatas['par_de_vias'])} protocolos",
+         "prevalece a 2ª via, com o arquivo dela", "deduplicado; a 1ª via fica só em `registros`"),
+        ("Protocolo copiado (outro arquivo ou mesmo arquivo)",
+         f"{_n(r.duplicatas['copia_outro_arquivo'] + r.duplicatas['copia_mesmo_arquivo'])} protocolos",
+         "cópias fundidas; prevalece a com menos marcas impeditivas", "deduplicado"),
+        ("Cópias da mesma via que discordam", _n(marcas_reg["conflito_entre_copias"]),
+         "nenhuma escolhida", marca("conflito_entre_copias")),
+        ("Registro sem protocolo", _n(marcas_reg["sem_protocolo"]), "mantido", marca("sem_protocolo")),
+        ("CNPJ com letra O no lugar de 0", _n(cor["cnpj_letra_o"]),
+         "trocado só se o resultado existe no cadastro", "corrigido (em `correcoes`)"),
+        ("CNPJ vazio ou malformado",
+         _n(cor["cnpj_pelo_nome_cnpj_ausente"] + cor["cnpj_pelo_nome_cnpj_invalido"]),
+         "recuperado pelo nome, se bate com um único fornecedor do cadastro", "corrigido (em `correcoes`)"),
+        ("CNPJ vazio ou malformado sem evidência para corrigir",
+         _n(marcas_reg["cnpj_ausente"] + marcas_reg["cnpj_invalido"]), "mantido",
+         "sinalizado (`cnpj_ausente` ou `cnpj_invalido`); não confiável, nunca é enviado"),
+        ("Fornecedor fora do cadastro", _n(marcas_reg["fornecedor_fora_cadastro"]),
+         "mantido; sem CC, a política escala", marca("fornecedor_fora_cadastro")),
+        ("Data impossível (mês 13, 31/04, ano 0202…)", _n(marcas_reg["data_invalida"]),
+         "não corrigida", marca("data_invalida")),
+        ("Data vazia", _n(marcas_reg["data_ausente"]), "não corrigida", marca("data_ausente")),
+        ("Valor vazio", _n(marcas_reg["valor_ausente"]), "não corrigido", marca("valor_ausente")),
+        ("Valor negativo", _n(marcas_reg["valor_negativo"]), "não corrigido", marca("valor_negativo")),
+        ("Valor zero", _n(marcas_reg["valor_zero"]), "não corrigido", marca("valor_zero")),
+        ("Valor acima de R$ 1 milhão fora a folha (vírgula perdida)", _n(marcas_reg["valor_suspeito_x100"]),
+         f"corrigido só se outra cópia confirma ({_n(cor['valor_x100_por_copia'])})",
+         marca("valor_suspeito_x100")),
+        ("CC vazio", _n(marcas_reg["cc_ausente"]), "a política usa o CC padrão do fornecedor",
+         marca("cc_ausente")),
+        ("CC em formato curto (`CCMKT01`, `MKT-03`)", _n(cor["cc_formato"]),
+         "padronizado só se o código existe no cadastro", "corrigido (em `correcoes`)"),
+        ("CC inexistente no cadastro (`CC-FIN-97`)", _n(marcas_reg["cc_invalido"]), "não corrigido",
+         marca("cc_invalido")),
+        ("Forma de pagamento com 12 grafias (Pix, TED, boleto…)", "–",
+         "padronizada para PIX, TED ou BOLETO", "corrigido, sem perda"),
+        ("Forma de pagamento vazia", _n(marcas_reg["forma_ausente"]), "mantida vazia",
+         marca("forma_ausente")),
+        ("Via não informada", _n(marcas_reg["via_ausente"]), "assumida a 1ª via", marca("via_ausente")),
+        ("Nome com mojibake (UTF-8 lido como cp1252)", _n(cor["nome_mojibake"]),
+         "evitado ao ler cada arquivo na sua codificação; o que restar é corrigido no nome",
+         "corrigido (em `correcoes`)"),
+        ("Nome com erro de digitação, truncado em 40 caracteres ou com espaços duplos", "–",
+         "normalizado para comparação; o nome é achado por semelhança (rapidfuzz)",
+         "mantido; o pedido usa o CNPJ"),
+    ]
+    return linhas
 
 
 def _num(valor, casas: int = 2) -> str:

@@ -1,8 +1,9 @@
-"""Roda o agente nos 7.800 pedidos sem gabarito e gera as saídas (modo em lote do case).
+"""Roda o agente nos 8.000 pedidos e gera as saídas (modo em lote do case).
 
 Uso:
     python scripts/rodar_agente.py --modelo claude-haiku-5-5 [--paralelo 8]
                                    [--refazer-falhas] [--reprocessar-versao-antiga]
+    python scripts/rodar_agente.py --so-montar     (refaz o predicoes.csv dos rastros, sem API)
 
 - Concorrência moderada (padrão: 8 pedidos ao mesmo tempo).
 - Retomável: cada pedido atendido vira uma linha em saida/rastros.jsonl, gravada na hora,
@@ -10,9 +11,15 @@ Uso:
   pedidos novos são processados.
   --refazer-falhas: refaz os que terminaram em "falha do agente".
   --reprocessar-versao-antiga: refaz os decididos com outra versão da base.
+- Todos os 8.000 pedidos entram (o README da base pede "todos os 8.000"), inclusive os 200 de
+  treino; a avaliação contra o gabarito continua em scripts/avaliar.py.
 - No fim:
-    saida/predicoes.csv     id_pedido, acao, protocolo, arquivo, justificativa, resposta_rascunho
-                            (formato do case, sem coluna nova)
+    saida/predicoes.csv     Id_pedido, acao, Protocolo, Arquivo, Justificativa, resposta_rascunho
+                            (cabeçalho exatamente como no enunciado do site do case). Justificativa
+                            vazia do modelo é preenchida pelo código a partir do rastro. A
+                            resposta_rascunho é remontada pelo código na montagem, a partir da
+                            decisão (ação e pagamento): texto mudou no código, o arquivo acompanha
+                            sem chamar o modelo de novo (--so-montar).
     saida/divergencias.csv  onde o agente e o decisor por regras discordam (fila de revisão humana)
     saida/execucoes.jsonl   resumo desta execução; alerta se a proporção de escalar ou de
                             divergências mudou mais de 10 pontos em relação à execução anterior
@@ -34,18 +41,30 @@ from dotenv import load_dotenv
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
-from agente_comprovantes.agente import decidir_com_agente  # noqa: E402
+from agente_comprovantes.agente import RESTO_DE_MARCACAO, decidir_com_agente, limpar_marcacao  # noqa: E402
 from agente_comprovantes.cadastro import carregar_cadastro  # noqa: E402
+from agente_comprovantes.chat import resumir  # noqa: E402
 from agente_comprovantes.ferramentas import Ferramentas  # noqa: E402
 from agente_comprovantes.llm import criar_cliente  # noqa: E402
 from agente_comprovantes.pedidos import extrair, ler_pedidos  # noqa: E402
-from agente_comprovantes.politica import decidir_por_regras  # noqa: E402
+from agente_comprovantes.politica import (  # noqa: E402
+    ENVIAR,
+    PEDIR,
+    decidir_por_regras,
+    resposta_de_escalar,
+    texto_de_pedir,
+)
+from agente_comprovantes.resposta import rascunho_enviar  # noqa: E402
 
 PASTA_BASE = RAIZ / "data" / "base_candidato"
 PAGAMENTOS = RAIZ / "data" / "processado" / "pagamentos.parquet"
-GABARITO = PASTA_BASE / "treino" / "respostas_treino.csv"
 SAIDA = RAIZ / "saida"
-COLUNAS_PREDICAO = ["id_pedido", "acao", "protocolo", "arquivo", "justificativa", "resposta_rascunho"]
+# cabeçalho exigido pelo enunciado do site do case (ordem e grafia exatas); o README da base usa
+# minúsculas, mas o entregável segue o site
+COLUNAS_PREDICAO = ["Id_pedido", "acao", "Protocolo", "Arquivo", "Justificativa", "resposta_rascunho"]
+# de onde vem cada coluna na decisão
+CAMPO_DA_DECISAO = dict(zip(COLUNAS_PREDICAO, ["id_pedido", "acao", "protocolo", "arquivo", "justificativa",
+                                               "resposta_rascunho"], strict=True))
 LIMIAR_DERIVA_PP = 10.0  # mudança, em pontos percentuais, que dispara o alerta
 MIN_PEDIDOS_DERIVA = 30  # com menos pedidos que isso a proporção é ruído; não compara
 
@@ -96,14 +115,68 @@ def rodar(pendentes: list[dict], ferr, cliente, caminho: Path, paralelo: int) ->
     return feitos_agora
 
 
-def gravar_predicoes(ids: list[str], rastros: dict[str, dict]) -> Path:
-    caminho = SAIDA / "predicoes.csv"
+def justificativa_do_rastro(rastro: dict) -> str:
+    """A justificativa da decisão; se o modelo a deixou vazia, uma montada pelo código a partir da
+    última ferramenta chamada antes de registrar_decisao (o motivo que o rastro registra).
+
+    Restos de marcação ('...</justificativa><parameter name="resposta">...') são cortados no
+    primeiro resto; o "Critério: ..." que o código acrescentou no fim de um envio é mantido."""
+    texto = (rastro["decisao_final"].get("justificativa") or "").strip()
+    if RESTO_DE_MARCACAO.search(texto):
+        criterio = ((rastro.get("decisao_do_modelo") or {}).get("criterio") or "").strip()
+        sufixo = f"Critério: {criterio}"
+        if criterio and texto.endswith(sufixo):
+            criterio_limpo = limpar_marcacao(criterio)
+            texto = limpar_marcacao(texto[: -len(sufixo)])
+            texto = f"{texto} Critério: {criterio_limpo}".strip() if criterio_limpo else texto
+        else:
+            texto = limpar_marcacao(texto)
+    if texto:
+        return texto
+    acao = rastro["decisao_final"]["acao"]
+    chamadas = [c for c in rastro.get("chamadas") or [] if c["ferramenta"] != "registrar_decisao"]
+    if not chamadas:
+        return f"Justificativa preenchida pelo código: {acao} sem justificativa nem ferramentas."
+    c = chamadas[-1]
+    args = json.dumps(c["argumentos"], ensure_ascii=False)
+    return (
+        f"Justificativa preenchida pelo código a partir do rastro (o modelo a deixou vazia): {acao} "
+        f"após {c['ferramenta']}({args}) -> {resumir(c['ferramenta'], c['resposta'], c['erro'])}."
+    )
+
+
+def texto_do_codigo(pedido: dict, decisao: dict, ferr) -> str:
+    """O texto ao solicitante, montado pelo código a partir da decisão (como no agente): envio do
+    pagamento da base; pedir pelo que falta no pedido; escalar pela lista fechada de motivos."""
+    solicitante = ferr.consultar_solicitante(pedido["id_pedido"])
+    nome = solicitante["nome"] if solicitante else ""
+    if decisao["acao"] == ENVIAR:
+        pags = ferr.buscar_pagamentos(protocolo=decisao["protocolo"])
+        pag = next((p for p in pags if p["arquivo"] == decisao["arquivo"]), None)
+        return rascunho_enviar(nome, pag) if pag and nome else decisao["resposta_rascunho"]
+    if decisao["acao"] == PEDIR:
+        return texto_de_pedir(pedido, nome, ferr)
+    return resposta_de_escalar(pedido, solicitante, ferr)
+
+
+def linha_de_predicao(id_pedido: str, rastro: dict, texto: str | None = None) -> dict:
+    d = {**rastro["decisao_final"], "id_pedido": id_pedido, "justificativa": justificativa_do_rastro(rastro)}
+    if texto is not None:
+        d["resposta_rascunho"] = texto
+    return {coluna: d[campo] or "" for coluna, campo in CAMPO_DA_DECISAO.items()}
+
+
+def gravar_predicoes(
+    ids: list[str], rastros: dict[str, dict], caminho: Path | None = None, pedidos=None, ferr=None
+) -> Path:
+    """Com pedidos e ferr, a resposta_rascunho é remontada pelo código (texto_do_codigo)."""
+    caminho = caminho or SAIDA / "predicoes.csv"
     with open(caminho, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, COLUNAS_PREDICAO)
         w.writeheader()
         for i in ids:
-            d = rastros[i]["decisao_final"]
-            w.writerow({"id_pedido": i, **{c: d[c] for c in COLUNAS_PREDICAO[1:]}})
+            texto = texto_do_codigo(pedidos[i], rastros[i]["decisao_final"], ferr) if ferr else None
+            w.writerow(linha_de_predicao(i, rastros[i], texto))
     return caminho
 
 
@@ -227,12 +300,15 @@ def registrar_execucao(resumo: dict, caminho: Path) -> list[str]:
 
 def main() -> None:
     args = argparse.ArgumentParser()
-    args.add_argument("--modelo", required=True)
+    args.add_argument("--modelo")
+    args.add_argument("--so-montar", action="store_true", help="só refaz o predicoes.csv dos rastros")
     args.add_argument("--esforco", default="medium")
     args.add_argument("--paralelo", type=int, default=8)
     args.add_argument("--refazer-falhas", action="store_true")
     args.add_argument("--reprocessar-versao-antiga", action="store_true")
     a = args.parse_args()
+    if not a.so_montar and not a.modelo:
+        args.error("informe --modelo (ou --so-montar)")
 
     load_dotenv(RAIZ / ".env")
     cad = carregar_cadastro(PASTA_BASE / "centros_de_custo.xlsx")
@@ -240,16 +316,23 @@ def main() -> None:
     ferr = Ferramentas(cad, PAGAMENTOS, list(pedidos.values()))
     ferr.conferir_versao()
     versao = ferr.versao_base
-    com_gabarito = {g["id_pedido"] for g in csv.DictReader(open(GABARITO, encoding="utf-8"))}
-    ids = sorted(set(pedidos) - com_gabarito)
+    ids = sorted(pedidos)  # os 8.000, inclusive os 200 de treino
 
     SAIDA.mkdir(exist_ok=True)
     caminho = SAIDA / "rastros.jsonl"
     descartar = (lambda r: r.get("versao_base") != versao) if a.reprocessar_versao_antiga else None
+    if a.so_montar:
+        rastros = ler_rastros(caminho)
+        faltando = [i for i in ids if i not in rastros]
+        if faltando:
+            print(f"Atenção: {len(faltando)} pedidos sem rastro; rode com --modelo para completar.")
+            return
+        print(f"Predições (sem API): {gravar_predicoes(ids, rastros, pedidos=pedidos, ferr=ferr)}")
+        return
     feitos = ler_rastros(caminho, a.refazer_falhas, descartar)
     pendentes = pendentes_de(ids, feitos)
     print(
-        f"Base versão {versao}. {len(ids)} pedidos sem gabarito; {len(feitos)} já decididos; "
+        f"Base versão {versao}. {len(ids)} pedidos; {len(feitos)} já decididos; "
         f"{len(pendentes)} a fazer."
     )
     feitos_agora = []
@@ -275,7 +358,7 @@ def main() -> None:
     custo = sum(r["custo_usd"] for r in rastros.values())
     falhas = sum(bool(r["falha"]) for r in rastros.values())
     print(f"Custo total: US$ {custo:.2f} · falhas do agente: {falhas}")
-    print(f"Predições: {gravar_predicoes(ids, rastros)}")
+    print(f"Predições: {gravar_predicoes(ids, rastros, pedidos=pedidos, ferr=ferr)}")
     caminho_div, n = gravar_divergencias(pedidos, ids, rastros, regras_por_id)
     print(f"Divergências agente x regras: {n} -> {caminho_div}")
 

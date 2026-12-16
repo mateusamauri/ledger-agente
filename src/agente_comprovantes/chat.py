@@ -19,7 +19,6 @@ import json
 import os
 import re
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -36,9 +35,8 @@ from .resposta import formatar_valor
 MAX_CARACTERES = 1000  # tamanho máximo de uma mensagem
 MAX_VOLTAS = 3  # decisões por pedido; se a 3ª ainda for pedir_informacao, escala
 
-REGRAS, OLLAMA, CLAUDE = "regras", "ollama", "claude"
+REGRAS, CLAUDE = "regras", "claude"
 MODELO_CLAUDE_PADRAO = "claude-haiku-5-5"
-MODELO_OLLAMA_PADRAO = "ollama:qwen2.5"
 
 
 # ------------------------------------------------------------ base
@@ -97,31 +95,14 @@ class Motor:
     modelo: str | None = None  # nome para llm.criar_cliente
 
 
-def ollama_no_ar(host: str, espera: float = 1.5) -> tuple[bool, str]:
-    """O Ollama está instalado e respondendo? Nunca levanta exceção."""
-    try:
-        import ollama  # noqa: F401  (dependência opcional)
-    except ImportError:
-        return False, "o pacote 'ollama' não está instalado (pip install -e .[local])"
-    try:
-        with urllib.request.urlopen(host.rstrip("/") + "/api/tags", timeout=espera):
-            pass
-    except (OSError, ValueError):
-        return False, f"o Ollama não está respondendo em {host} (rode 'ollama serve')"
-    return True, ""
-
-
-def motores(ambiente: dict | None = None, checar_ollama=ollama_no_ar) -> list[Motor]:
-    """Os três motores e se cada um pode ser usado agora. Regras sempre funciona."""
+def motores(ambiente: dict | None = None) -> list[Motor]:
+    """Os dois motores e se cada um pode ser usado agora. Regras sempre funciona."""
     amb = os.environ if ambiente is None else ambiente
     modelo = amb.get("MODELO", "")
     claude = modelo if modelo.startswith("claude-") else MODELO_CLAUDE_PADRAO
-    local = modelo if modelo.startswith("ollama:") else MODELO_OLLAMA_PADRAO
-    ok_local, aviso_local = checar_ollama(amb.get("OLLAMA_HOST", "http://localhost:11434"))
     tem_chave = bool(amb.get("ANTHROPIC_API_KEY", "").strip())
     return [
         Motor(REGRAS, "Regras (sem IA)", True),
-        Motor(OLLAMA, f"Local · Ollama ({local.removeprefix('ollama:')})", ok_local, aviso_local, local),
         Motor(
             CLAUDE,
             f"Claude ({claude})",

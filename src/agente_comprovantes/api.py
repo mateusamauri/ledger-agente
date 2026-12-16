@@ -11,11 +11,12 @@ fica aqui é só a casca:
   servidor. O navegador nunca diz quem é nem de que área é: a área vem do cadastro, a cada
   decisão (campos como "email" ou "area" no corpo da requisição são ignorados);
 - o que cada perfil vê: quem pede recebe a ação, o texto e, no envio, o cartão. O "Como decidi"
-  (o que a busca encontrou, inclusive pagamentos de outras áreas) só sai da API se o servidor
-  for iniciado com LEDGER_VISAO_FINANCEIRO=1;
-- motor: quem pede não vê nem escolhe. Vale o motor do servidor (LEDGER_MOTOR, padrão "regras");
-  se ele estiver indisponível, cai para regras e o motivo vai só para o log do servidor. Só com
-  a visão do financeiro a API mostra os motores e aceita o campo "motor" do navegador;
+  (o que a busca encontrou, inclusive pagamentos de outras áreas) só sai da API para quem entrou
+  e é da área Finanças, lida do cadastro no servidor a cada requisição. Em produção, essa
+  visão viria do perfil no login (SSO);
+- motor: ninguém escolhe pela tela. É sempre o padrão do servidor: Claude (Haiku) se houver
+  ANTHROPIC_API_KEY, senão regras. Se o Claude não iniciar, cai para regras e o motivo vai só
+  para o log do servidor. O motor usado aparece só dentro do "Como decidi";
 - proteções da web: sem CORS (só a própria origem), limite de 1.000 caracteres, cookie
   HttpOnly + SameSite=Strict, cabeçalhos de segurança (CSP sem script inline).
 
@@ -25,16 +26,15 @@ Endpoints:
     GET  /api/solicitantes                    quem pode entrar (demo do login)
     POST /api/entrar        {email}           login da demo (em produção, SSO)
     POST /api/sair
-    GET  /api/sessao                          quem entrou, motores, se há visão do financeiro
+    GET  /api/sessao                          quem entrou e se vê o "Como decidi"
     POST /api/conversas                       inicia uma conversa
-    POST /api/conversas/{id}/mensagens  {texto, motor}
+    POST /api/conversas/{id}/mensagens  {texto}
 """
 
 import logging
 import os
 import secrets
 import threading
-import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,7 +52,7 @@ log = logging.getLogger("ledger.api")
 COOKIE = "ledger_sessao"
 MAX_SESSOES = 500  # sessões em memória; a mais antiga sai primeiro
 MAX_CONVERSAS = 20  # por sessão
-SEGUNDOS_MOTORES = 30  # o Ollama pode subir com o servidor no ar: revisto a cada 30 s
+AREA_VISAO_INTERNA = "Finanças"  # quem vê o "Como decidi" (em produção, um perfil do SSO)
 
 ROTULO_ACAO = {
     ENVIAR: "Comprovante enviado",
@@ -80,11 +80,9 @@ class Entrar(BaseModel):
 
 
 class Mensagem(BaseModel):
-    """Só o texto e o motor. Qualquer outro campo (email, area, solicitante…) é ignorado, e o
-    motor também, se a visão do financeiro estiver desligada."""
+    """Só o texto. Qualquer outro campo (email, area, motor…) é ignorado."""
 
     texto: str
-    motor: str | None = None
 
 
 # ------------------------------------------------------------ sessões (no servidor)
@@ -131,24 +129,24 @@ def criar_app(
     cadastro: Path | None = None,
     pasta_saida: Path = Path("saida"),
     *,
-    visao_financeiro: bool = False,
-    motor_servidor: str = chat.REGRAS,
     ambiente: dict | None = None,
-    checar_ollama=chat.ollama_no_ar,
     fabrica_cliente=None,
 ) -> FastAPI:
     """Monta a API sobre uma base publicada.
 
-    `motor_servidor` é o motor de quem pede (LEDGER_MOTOR): regras, ollama ou claude.
-    `ambiente`, `checar_ollama` e `fabrica_cliente` existem para os testes (modelo falso, sem
-    chave e sem rede). Em uso normal vêm do ambiente e de `llm.criar_cliente`.
+    O motor é o padrão do servidor: Claude se `ambiente` tiver ANTHROPIC_API_KEY, senão regras.
+    `ambiente` e `fabrica_cliente` existem para os testes (modelo falso, sem chave e sem rede).
+    Em uso normal vêm das variáveis de ambiente e de `llm.criar_cliente`.
     """
     ferr = chat.abrir_ferramentas(Path(pasta_processado), Path(cadastro) if cadastro else None)
     pasta_saida = Path(pasta_saida)
     sessoes = Sessoes()
     trava_base = threading.Lock()  # troca de versão e gravação dos arquivos: um por vez
     clientes: dict[str, object] = {}
-    cache_motores = {"em": 0.0, "lista": []}
+    lista_motores = chat.motores(ambiente)
+    motor_servidor = chat.motor_padrao(lista_motores)
+    regras = next(m for m in lista_motores if m.id == chat.REGRAS)
+    log.info("motor do chat: %s", motor_servidor.rotulo)
 
     if fabrica_cliente is None:
         from .llm import criar_cliente as fabrica_cliente
@@ -157,26 +155,6 @@ def criar_app(
         """Base nova publicada com o servidor no ar? Passa a valer na próxima requisição."""
         with trava_base:
             ferr.conferir_versao()
-
-    def motores() -> list[chat.Motor]:
-        if time.monotonic() - cache_motores["em"] > SEGUNDOS_MOTORES or not cache_motores["lista"]:
-            cache_motores["lista"] = chat.motores(ambiente, checar_ollama)
-            cache_motores["em"] = time.monotonic()
-        return cache_motores["lista"]
-
-    def motor_do_servidor() -> chat.Motor:
-        """O motor configurado no servidor; indisponível ou desconhecido, cai para regras. O
-        motivo vai para o log do servidor, nunca para a tela."""
-        lista = motores()
-        regras = next(m for m in lista if m.id == chat.REGRAS)
-        motor = next((m for m in lista if m.id == motor_servidor), None)
-        if motor is None:
-            log.warning("LEDGER_MOTOR=%r desconhecido; usando o motor de regras", motor_servidor)
-            return regras
-        if not motor.disponivel:
-            log.warning("motor %s indisponível (%s); usando o motor de regras", motor.id, motor.aviso)
-            return regras
-        return motor
 
     def info_base() -> dict:
         """Só o que é público (aparece no rodapé). O caminho do cadastro no servidor não sai."""
@@ -187,6 +165,16 @@ def criar_app(
             "pagamentos_ate": i.get("pagamentos_ate"),
             "rodape": chat.rodape(i),
         }
+
+    def pessoa_da(sessao: Sessao | None) -> dict | None:
+        """A pessoa da sessão, relida do cadastro vigente (nome e área nunca vêm do navegador)."""
+        if sessao is None:
+            return None
+        return next((s for s in chat.solicitantes(ferr) if s["email"] == sessao.email), None)
+
+    def ve_visao_interna(sessao: Sessao | None) -> bool:
+        pessoa = pessoa_da(sessao)
+        return bool(pessoa) and pessoa["area"] == AREA_VISAO_INTERNA
 
     def sessao_de(request: Request) -> Sessao:
         sessao = sessoes.obter(request.cookies.get(COOKIE))
@@ -246,22 +234,15 @@ def criar_app(
     def ver_sessao(request: Request):
         base_em_dia()
         sessao = sessoes.obter(request.cookies.get(COOKIE))
-        pessoa = sessao and next((s for s in chat.solicitantes(ferr) if s["email"] == sessao.email), None)
-        corpo = {
+        pessoa = pessoa_da(sessao)
+        return {
             "pessoa": {"email": pessoa["email"], "nome": pessoa["nome"], "area": pessoa["area"]}
             if pessoa
             else None,
-            "visao_financeiro": visao_financeiro,
+            "visao_interna": ve_visao_interna(sessao),
             "max_caracteres": chat.MAX_CARACTERES,
             "base": info_base(),
         }
-        if visao_financeiro:  # quem pede não vê os motores nem por que algum está fora do ar
-            corpo["motores"] = [
-                {"id": m.id, "rotulo": m.rotulo, "disponivel": m.disponivel, "aviso": m.aviso}
-                for m in motores()
-            ]
-            corpo["motor_padrao"] = motor_do_servidor().id
-        return corpo
 
     # -------------------------------------------------------- conversa
 
@@ -287,29 +268,22 @@ def criar_app(
         except chat.MensagemInvalida as e:
             raise HTTPException(422, str(e)) from None
 
-        motor = motor_do_servidor()
-        if visao_financeiro and corpo.motor:  # só o financeiro escolhe o motor
-            motor = next((m for m in motores() if m.id == corpo.motor), None)
-            if motor is None or not motor.disponivel:
-                aviso = f": {motor.aviso}" if motor else ""
-                raise HTTPException(400, f"Motor {corpo.motor} indisponível{aviso}.")
-        cliente = None
+        motor, cliente = motor_servidor, None
         if motor.id != chat.REGRAS:
             try:
                 if motor.modelo not in clientes:
                     clientes[motor.modelo] = fabrica_cliente(motor.modelo)
                 cliente = clientes[motor.modelo]
             except Exception as e:  # pacote ausente, configuração errada
-                if visao_financeiro and corpo.motor:
-                    raise HTTPException(503, f"Não consegui iniciar o motor {motor.rotulo} ({e}).") from None
                 log.warning("não consegui iniciar o motor %s (%s); usando o motor de regras", motor.id, e)
-                motor = next(m for m in motores() if m.id == chat.REGRAS)
+                motor = regras
 
         base_em_dia()
         decisao = chat.atender(conversa, texto, ferr, motor, cliente)
         with trava_base:
             chat.registrar(decisao, pasta_saida)
-        return montar_resposta(decisao, conversa, motor, visao_financeiro, info_base())
+        # a área é relida do cadastro agora: quem saiu de Finanças deixa de ver na hora
+        return montar_resposta(decisao, conversa, motor, ve_visao_interna(sessao), info_base())
 
     # -------------------------------------------------------- a página
 
@@ -322,11 +296,11 @@ def criar_app(
 
 
 def montar_resposta(
-    decisao: dict, conversa: chat.Conversa, motor: chat.Motor, visao_financeiro: bool, base: dict
+    decisao: dict, conversa: chat.Conversa, motor: chat.Motor, visao_interna: bool, base: dict
 ) -> dict:
     """O que sai da API para quem pede. Tudo já mascarado (nenhum código de barras, conta só com
-    o final). Sem a visão do financeiro, nada do que a busca encontrou sai daqui: nem a
-    justificativa interna, nem o arquivo, nem o rastro."""
+    o final). Sem a visão interna (área Finanças), nada do que a busca encontrou sai daqui: nem a
+    justificativa interna, nem o arquivo, nem o rastro, nem o motor."""
     cartao = chat.cartao(decisao)
     corpo = {
         "acao": decisao["acao"],
@@ -337,7 +311,7 @@ def montar_resposta(
         "volta": conversa.voltas,
         "base": base,
     }
-    if visao_financeiro:
+    if visao_interna:
         r = decisao["rastro"]
         corpo["como_decidi"] = {
             "motor": motor.rotulo,
@@ -359,13 +333,8 @@ def criar_app_do_ambiente() -> FastAPI:
     PASTA_PROCESSADO   base publicada (padrão: data/processado)
     CADASTRO           cadastro, se o registrado no versao.json não existir mais
     PASTA_SAIDA        onde gravar rastros_chat.jsonl e fila_humana.csv (padrão: saida/)
-    ANTHROPIC_API_KEY  habilita o motor Claude; fica só no servidor
-    MODELO, OLLAMA_HOST  como no modo em lote
-    LEDGER_VISAO_FINANCEIRO=1  a API devolve o "Como decidi" e deixa escolher o motor. Decidido
-                       por quem inicia o servidor, nunca por quem usa o chat. Em produção viria do
-                       perfil no SSO.
-    LEDGER_MOTOR       motor de quem pede: regras (padrão), ollama ou claude; indisponível, cai
-                       para regras (com aviso no log do servidor)
+    ANTHROPIC_API_KEY  com ela, o motor é o Claude (Haiku); sem ela, regras. Fica só no servidor
+    MODELO             outro modelo Claude, como no modo em lote (padrão: claude-haiku-5-5)
     """
     from dotenv import load_dotenv
 
@@ -374,6 +343,4 @@ def criar_app_do_ambiente() -> FastAPI:
         Path(os.getenv("PASTA_PROCESSADO", "data/processado")),
         Path(os.getenv("CADASTRO", "data/base_candidato/centros_de_custo.xlsx")),
         Path(os.getenv("PASTA_SAIDA", "saida")),
-        visao_financeiro=os.getenv("LEDGER_VISAO_FINANCEIRO", "").strip() == "1",
-        motor_servidor=os.getenv("LEDGER_MOTOR", chat.REGRAS).strip().lower() or chat.REGRAS,
     )

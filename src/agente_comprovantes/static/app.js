@@ -10,9 +10,7 @@ const $ = (id) => document.getElementById(id);
 const estado = {
   conversa: null, // id da conversa em andamento (null: a próxima mensagem começa outra)
   ocupado: false,
-  visaoFinanceiro: false,
   maxCaracteres: 1000,
-  motorEscolhido: null,
 };
 
 // ------------------------------------------------------------ ajudantes
@@ -151,12 +149,8 @@ function respostaDoLedger(r) {
   if (r.encerrada) balao.append(el("p", "nota", "Atendimento encerrado. Escreva um novo pedido para começar outro."));
   else if (r.acao === "enviar")
     balao.append(el("p", "nota", "Não era este? Corrija aqui (ex.: “não, foi pix”). Para outro pedido, use Nova conversa."));
-  if (r.como_decidi) {
-    const det = comoDecidi(r.como_decidi, r.como_decidi.motor);
-    det.classList.add("visao-interna");
-    det.hidden = !$("visao").checked;
-    balao.append(det);
-  }
+  // só vem da API para quem é da área Finanças (decidido no servidor, pelo cadastro)
+  if (r.como_decidi) balao.append(comoDecidi(r.como_decidi, r.como_decidi.motor));
   return linha;
 }
 
@@ -197,8 +191,7 @@ async function enviar(evento) {
   try {
     if (!estado.conversa) estado.conversa = (await api("/api/conversas", { corpo: {} })).id;
     const r = await api(`/api/conversas/${encodeURIComponent(estado.conversa)}/mensagens`, {
-      // o motor só vai junto na visão do financeiro (sem ela, a API usa o do servidor)
-      corpo: estado.visaoFinanceiro ? { texto, motor: $("motor").value || null } : { texto },
+      corpo: { texto },
     });
     espera.replaceWith(respostaDoLedger(r));
     if (r.encerrada) estado.conversa = null;
@@ -230,41 +223,24 @@ function ajustarCaixa() {
   $("contador").classList.toggle("cheio", n >= estado.maxCaracteres * 0.9);
 }
 
-// ------------------------------------------------------------ sessão, motores e base
+// ------------------------------------------------------------ sessão e base
 
 function mostrarBase(base) {
   $("status-base").textContent = base.rodape;
-}
-
-function mostrarMotores(motores, padrao) {
-  const sel = $("motor");
-  const atual = estado.motorEscolhido || sel.value || padrao;
-  sel.replaceChildren();
-  for (const m of motores.filter((x) => x.disponivel)) {
-    const op = el("option", "", m.rotulo);
-    op.value = m.id;
-    sel.append(op);
-  }
-  sel.value = [...sel.options].some((o) => o.value === atual) ? atual : padrao;
-  const fora = motores.filter((x) => !x.disponivel);
-  $("aviso-motores").hidden = fora.length === 0;
-  $("aviso-motores").textContent = fora.map((m) => `${m.rotulo}: indisponível (${m.aviso}).`).join("  ");
 }
 
 async function entrar(email) {
   const pessoa = await api("/api/entrar", { corpo: { email } });
   $("nome-boas-vindas").textContent = `, ${pessoa.nome.split(" ")[0]}`;
   limparConversa();
+  await atualizarSessao(); // quem entrou mudou: a visão interna pode ter mudado
 }
 
 async function atualizarSessao() {
   const s = await api("/api/sessao");
-  estado.visaoFinanceiro = s.visao_financeiro;
   estado.maxCaracteres = s.max_caracteres;
   $("texto").maxLength = s.max_caracteres;
-  $("caixa-visao").hidden = !s.visao_financeiro;
-  $("caixa-motor").hidden = !s.visao_financeiro;
-  if (s.visao_financeiro) mostrarMotores(s.motores, s.motor_padrao);
+  $("aviso-visao").hidden = !s.visao_interna;
   mostrarBase(s.base);
   ajustarCaixa();
   return s;
@@ -288,10 +264,6 @@ async function iniciar() {
   }
 
   sel.addEventListener("change", () => entrar(sel.value).catch((e) => alert(e.message)));
-  $("motor").addEventListener("change", () => (estado.motorEscolhido = $("motor").value));
-  $("visao").addEventListener("change", () => {
-    for (const d of document.querySelectorAll(".visao-interna")) d.hidden = !$("visao").checked;
-  });
   $("nova").addEventListener("click", () => {
     limparConversa();
     $("texto").placeholder = "Ex.: preciso do comprovante do pagamento de 25/11 da …";
@@ -309,7 +281,7 @@ async function iniciar() {
       $("formulario").requestSubmit();
     }
   });
-  // base nova publicada ou Ollama que subiu: o rodapé e os motores se atualizam sozinhos
+  // base nova publicada: o rodapé se atualiza sozinho
   setInterval(() => atualizarSessao().catch(() => {}), 30000);
   $("texto").focus();
 }
