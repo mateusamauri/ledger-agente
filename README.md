@@ -9,8 +9,11 @@ Case Next AI · Grupo OLX. O **Ledger** é um agente de IA com ferramentas que l
 | Base lida | 149.997 registros de 175 arquivos (XML, TXT, XLSX); os 48 rodapés batem em contagem e soma |
 | Simulado: 200 de treino / 60 reescritos em linguagem livre | Haiku **200/200** / **59/60**; regras 200/200 / 33/60; **0 envios indevidos** |
 | `saida/predicoes.csv` | 8.000 pedidos: enviar 4.005, pedir_informacao 1.987, escalar 2.008 |
+| Padrão do CSV de treino | acao + Protocolo + Arquivo iguais ao gabarito em **195 de 200**; os 5 restantes listam candidatos que a base não tem (registro perdido ou sem data) |
 | Auditoria independente | 4.005 envios com **0 violações**; nenhuma conta completa, código de barras ou resposta com mais de 5 linhas |
 | Custo | US$ 0,00097 por pedido (R$ 0,0056); US$ 7,79 nos 8.000 |
+
+**Protocolo e Arquivo** seguem o CSV de treino: no `enviar`, o comprovante enviado; no `escalar` por outra área ou folha, o pagamento encontrado; no `pedir_informacao` com 2 ou mais pagamentos possíveis, os protocolos candidatos separados por " | " (os 6 primeiros e "..."), com Arquivo vazio; nos demais casos, vazios. A resposta ao solicitante continua neutra: só o `enviar` entrega comprovante.
 
 ## Onde colocar a base
 A base **não** está no repositório. Descompacte `base_candidato.zip` em `data/base_candidato/` (com `comprovantes/`, `pedidos/`, `treino/`, `centros_de_custo.xlsx`, `dicionario_layouts.md` e `politica_atendimento.md`).

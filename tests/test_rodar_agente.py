@@ -87,3 +87,41 @@ def test_resumo_de_execucao_conta_acoes_travas_falhas_e_divergencias():
     r = rodar_agente.resumo_execucao(feitos, regras, "v9")
     assert (r["versao_base"], r["pedidos"], r["travas"], r["falhas"], r["divergencias"]) == ("v9", 3, 1, 1, 1)
     assert r["proporcao"]["escalar"] == round(2 / 3, 4)
+
+
+def _p(id_pedido, texto):
+    return {"id_pedido": id_pedido, "texto": texto}
+
+
+def test_padrao_do_treino_escalar_de_outra_area_traz_o_pagamento(ferr):  # noqa: F811
+    texto = "Preciso do comprovante de R$ 2.225,38 para a Litoral Comunicação S.A., feito em 2026-05-07."
+    prot, arq = rodar_agente.referencias_do_padrao(_p("PED-TEC", texto), "escalar", ferr)
+    assert prot.startswith("PAG-") and arq  # o pagamento encontrado, que Tech não pode receber
+
+
+def test_padrao_do_treino_folha_fora_de_rh_traz_o_pagamento(ferr):  # noqa: F811
+    texto = "Oi, preciso do comprovante do pagamento da folha de outubro."
+    prot, arq = rodar_agente.referencias_do_padrao(_p("PED-MKT", texto), "escalar", ferr)
+    assert prot and arq
+
+
+def test_padrao_do_treino_nada_encontrado_ou_so_fornecedor_fica_vazio(ferr):  # noqa: F811
+    inexistente = "Preciso do comprovante da Litoral Comunicação S.A. de 08/05/2026."
+    assert rodar_agente.referencias_do_padrao(_p("PED-TEC", inexistente), "escalar", ferr) == ("", "")
+    so_fornecedor = "Podem me mandar o comprovante da Litoral Comunicação S.A.?"
+    assert rodar_agente.referencias_do_padrao(_p("PED-MKT", so_fornecedor), "pedir_informacao", ferr) == ("", "")
+
+
+def test_padrao_do_treino_lista_corta_em_6_com_reticencias(monkeypatch):
+    class Ferr:
+        def consultar_solicitante(self, _):
+            return {"area": "Marketing"}
+
+    protocolos = [f"PAG-2026-{n:06d}" for n in (9, 3, 7, 1, 5, 2, 8)]
+    monkeypatch.setattr(rodar_agente, "candidatos_do_pedido", lambda *_: [{"protocolo": p} for p in protocolos])
+    prot, arq = rodar_agente.referencias_do_padrao(
+        _p("X", "comprovante da Litoral Comunicação S.A. de maio"), "pedir_informacao", Ferr()
+    )
+    assert arq == ""
+    assert prot == "PAG-2026-000001 | PAG-2026-000002 | PAG-2026-000003 | PAG-2026-000005 | " \
+                   "PAG-2026-000007 | PAG-2026-000008 | ..."

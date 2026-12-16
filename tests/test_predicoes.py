@@ -73,8 +73,29 @@ def test_arquivo_real_tem_o_cabecalho_do_case_e_as_8000_linhas():
     assert all(r["Justificativa"].strip() for r in linhas)  # nenhuma Justificativa vazia
     assert all(r["resposta_rascunho"].strip() for r in linhas)
     for r in linhas:
-        com_pagamento = bool(r["Protocolo"] and r["Arquivo"])
-        assert com_pagamento == (r["acao"] == "enviar"), r["Id_pedido"]
+        if r["acao"] == "enviar":
+            assert r["Protocolo"].startswith("PAG-") and "|" not in r["Protocolo"] and r["Arquivo"], r
+        elif r["acao"] == "pedir_informacao":  # vazio ou a lista de candidatos, sem arquivo
+            assert r["Arquivo"] == "" and (r["Protocolo"] == "" or " | " in r["Protocolo"]), r
+        else:  # escalar: vazio ou o pagamento encontrado que a área não pode receber
+            assert bool(r["Protocolo"]) == bool(r["Arquivo"]) and "|" not in r["Protocolo"], r
+
+
+@real
+@pytest.mark.skipif(
+    not (RAIZ / "data" / "base_candidato" / "treino" / "respostas_treino.csv").exists(), reason="sem a base"
+)
+def test_arquivo_real_segue_o_padrao_do_treino_em_acao_protocolo_e_arquivo():
+    """Nos 200 de treino, acao + Protocolo + Arquivo iguais ao gabarito. Os 5 que faltam listam
+    candidatos que a base não tem (registro perdido) ou sem data (não dá para pôr no mês)."""
+    with open(PREDICOES, encoding="utf-8", newline="") as f:
+        pred = {r["Id_pedido"]: r for r in csv.DictReader(f)}
+    with open(RAIZ / "data" / "base_candidato" / "treino" / "respostas_treino.csv", encoding="utf-8") as f:
+        gab = list(csv.DictReader(f))
+    iguais = [g["id_pedido"] for g in gab
+              if (pred[g["id_pedido"]]["acao"], pred[g["id_pedido"]]["Protocolo"], pred[g["id_pedido"]]["Arquivo"])
+              == (g["acao"], g["protocolo"], g["arquivo"])]
+    assert len(iguais) >= 195
 
 
 @real

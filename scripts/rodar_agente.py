@@ -42,13 +42,15 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
 from agente_comprovantes.agente.agente import RESTO_DE_MARCACAO, decidir_com_agente, limpar_marcacao  # noqa: E402
-from agente_comprovantes.agente.ferramentas import Ferramentas  # noqa: E402
+from agente_comprovantes.agente.ferramentas import AREAS_FOLHA, Ferramentas  # noqa: E402
 from agente_comprovantes.agente.llm import criar_cliente  # noqa: E402
 from agente_comprovantes.agente.pedidos import extrair, ler_pedidos  # noqa: E402
 from agente_comprovantes.agente.politica import (  # noqa: E402
     ENVIAR,
+    ESCALAR,
     PEDIR,
     decidir_por_regras,
+    identificar_do_pedido,
     resposta_de_escalar,
     texto_de_pedir,
 )
@@ -65,6 +67,7 @@ COLUNAS_PREDICAO = ["Id_pedido", "acao", "Protocolo", "Arquivo", "Justificativa"
 # de onde vem cada coluna na decisão
 CAMPO_DA_DECISAO = dict(zip(COLUNAS_PREDICAO, ["id_pedido", "acao", "protocolo", "arquivo", "justificativa",
                                                "resposta_rascunho"], strict=True))
+MAX_PROTOCOLOS_LISTADOS = 6  # como no CSV de treino: os 6 primeiros e " | ..."
 LIMIAR_DERIVA_PP = 10.0  # mudança, em pontos percentuais, que dispara o alerta
 MIN_PEDIDOS_DERIVA = 30  # com menos pedidos que isso a proporção é ruído; não compara
 
@@ -159,24 +162,85 @@ def texto_do_codigo(pedido: dict, decisao: dict, ferr) -> str:
     return resposta_de_escalar(pedido, solicitante, ferr)
 
 
-def linha_de_predicao(id_pedido: str, rastro: dict, texto: str | None = None) -> dict:
+def candidatos_do_pedido(pedido: dict, ferr) -> list[dict]:
+    """Os pagamentos que a busca acha com os filtros do pedido (os mesmos do decisor por regras).
+    Vazio se o fornecedor não foi identificado com confiança alta."""
+    if pedido["folha"]:
+        return ferr.buscar_pagamentos(folha=True, mes=pedido["mes"], valor_exato=pedido["valor_exato"])
+    if pedido.get("protocolo"):
+        return ferr.buscar_pagamentos(protocolo=pedido["protocolo"])
+    ident = identificar_do_pedido(pedido, ferr)
+    if ident["confianca"] != "alta":
+        return []
+    return ferr.buscar_pagamentos(
+        ident["candidatos"][0]["cnpj"],
+        data=pedido["data"],
+        mes=None if pedido["data"] else pedido["mes"],
+        valor_exato=pedido["valor_exato"],
+        valor_aproximado=pedido["valor_aproximado"],
+        tolerancia=pedido["valor_aproximado_tolerancia"],
+        forma=pedido["forma"],
+    )
+
+
+def referencias_do_padrao(pedido: dict, acao: str, ferr) -> tuple[str, str]:
+    """Protocolo e Arquivo fora do enviar, no padrão do CSV de treino (só nas colunas do arquivo;
+    o texto ao solicitante continua neutro):
+    - escalar com um pagamento confiável encontrado que a área não pode receber (outra área ou
+      folha): o protocolo e o arquivo dele;
+    - pedir_informacao com 2 ou mais pagamentos possíveis e algum filtro além do fornecedor: os
+      protocolos candidatos separados por " | " (os 6 primeiros e "..."), Arquivo vazio;
+    - o resto (nada encontrado, só o fornecedor citado, registro não confiável): vazio."""
+    pedido = {**pedido, **extrair(pedido["texto"])}
+    if acao not in (ESCALAR, PEDIR):
+        return "", ""
+    solicitante = ferr.consultar_solicitante(pedido["id_pedido"])
+    if solicitante is None:
+        return "", ""
+    area = solicitante["area"]
+    candidatos = candidatos_do_pedido(pedido, ferr)
+    if acao == ESCALAR:
+        if len(candidatos) != 1 or not candidatos[0]["confiavel"]:
+            return "", ""
+        pag = candidatos[0]
+        folha_negada = pedido["folha"] and area not in AREAS_FOLHA
+        if folha_negada or not ferr.checar_permissao(area, pag)["permitido"]:
+            return pag["protocolo"] or "", pag["arquivo"] or ""
+        return "", ""
+    filtros = ("data", "mes", "valor_exato", "valor_aproximado", "forma")
+    protocolos = sorted(c["protocolo"] for c in candidatos if c["protocolo"])
+    if len(candidatos) < 2 or len(protocolos) < 2 or not any(pedido.get(k) for k in filtros):
+        return "", ""
+    lista = protocolos[:MAX_PROTOCOLOS_LISTADOS]
+    if len(protocolos) > MAX_PROTOCOLOS_LISTADOS:
+        lista.append("...")
+    return " | ".join(lista), ""
+
+
+def linha_de_predicao(
+    id_pedido: str, rastro: dict, texto: str | None = None, pedido: dict | None = None, ferr=None
+) -> dict:
     d = {**rastro["decisao_final"], "id_pedido": id_pedido, "justificativa": justificativa_do_rastro(rastro)}
     if texto is not None:
         d["resposta_rascunho"] = texto
+    if pedido is not None and ferr is not None and d["acao"] != ENVIAR:
+        d["protocolo"], d["arquivo"] = referencias_do_padrao(pedido, d["acao"], ferr)
     return {coluna: d[campo] or "" for coluna, campo in CAMPO_DA_DECISAO.items()}
 
 
 def gravar_predicoes(
     ids: list[str], rastros: dict[str, dict], caminho: Path | None = None, pedidos=None, ferr=None
 ) -> Path:
-    """Com pedidos e ferr, a resposta_rascunho é remontada pelo código (texto_do_codigo)."""
+    """Com pedidos e ferr, a resposta_rascunho é remontada pelo código (texto_do_codigo) e, fora do
+    enviar, Protocolo e Arquivo seguem o padrão do CSV de treino (referencias_do_padrao)."""
     caminho = caminho or SAIDA / "predicoes.csv"
     with open(caminho, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, COLUNAS_PREDICAO)
         w.writeheader()
         for i in ids:
             texto = texto_do_codigo(pedidos[i], rastros[i]["decisao_final"], ferr) if ferr else None
-            w.writerow(linha_de_predicao(i, rastros[i], texto))
+            pedido = pedidos[i] if ferr else None
+            w.writerow(linha_de_predicao(i, rastros[i], texto, pedido, ferr))
     return caminho
 
 

@@ -28,6 +28,7 @@ AREAS_FOLHA = {"RH", "Finanças"}
 MAX_LINHAS = 5
 NUMERO_LONGO = re.compile(r"\d(?:[\s.\-/]?\d){19,}")  # 20+ dígitos: cara de código de barras
 CONTA = re.compile(r"\b\d{3,4}\s*/\s*\d{3,5}\s*/\s*\d{3,}-?\w?")  # banco/agência/conta
+PROTOCOLO = re.compile(r"PAG-\d{4}-\d+")
 
 
 # ------------------------------------------------------------ leitura (direto das fontes)
@@ -131,6 +132,8 @@ def _permissao_por_cc(p: dict, area: str, cadastro: dict) -> str | None:
 
 def auditar_textos(pred: list[dict], pags: dict) -> list:
     """Todas as linhas: nenhuma conta completa, nenhum código de barras, resposta de até 5 linhas.
+    Fora do enviar, Protocolo e Arquivo podem vir preenchidos (padrão do CSV de treino), mas a
+    resposta ao solicitante não entrega comprovante: não cita protocolo nem arquivo.
     Devolve (id_pedido, problema)."""
     problemas = []
     for r in pred:
@@ -146,6 +149,10 @@ def auditar_textos(pred: list[dict], pags: dict) -> list:
             digitos = re.sub(r"\D", "", p["codigo_barras"] or "")
             if digitos and digitos[:20] in re.sub(r"\D", "", texto):
                 problemas.append((r["id_pedido"], "código de barras do registro no texto"))
+        if r["acao"] != "enviar":
+            resposta = r["resposta_rascunho"]
+            if PROTOCOLO.search(resposta) or (r["arquivo"] and r["arquivo"] in resposta):
+                problemas.append((r["id_pedido"], "resposta de não-envio cita protocolo ou arquivo"))
         linhas = len(r["resposta_rascunho"].splitlines())
         if linhas > MAX_LINHAS:
             problemas.append((r["id_pedido"], f"resposta com {linhas} linhas"))

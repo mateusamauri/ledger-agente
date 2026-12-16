@@ -65,6 +65,9 @@ CERTAS = [
     _linha("OK-FOLHA", protocolo="P3"),
     _linha("PEDIR", acao="pedir_informacao", resposta="Olá!\nFalta um dado.\nPode informar a data?"),
     _linha("ESCALAR", acao="escalar", resposta="Olá! O financeiro vai retornar."),
+    # padrão do CSV de treino: escalar com o pagamento de outra área; pedir com os candidatos
+    _linha("ESCALAR-OUTRA-AREA", acao="escalar", protocolo="P4", resposta="Olá! O financeiro vai retornar."),
+    _linha("PEDIR-LISTA", acao="pedir_informacao", protocolo="P1 | P6", arquivo="", resposta="Olá!\nQual a data?"),
 ]
 
 PLANTADAS = {
@@ -81,6 +84,11 @@ TEXTOS_PLANTADOS = {
     "CONTA": (_linha("CONTA", acao="escalar", resposta="Olá! A conta é 001/1706/12631-5."), "conta"),
     "BARRAS": (_linha("BARRAS", acao="escalar", resposta="Código 23790123456000012345678901234567"), "20+ dígitos"),
     "SEIS": (_linha("SEIS", acao="escalar", resposta="1\n2\n3\n4\n5\n6"), "6 linhas"),
+    "ESCALAR-CITA": (
+        _linha("ESCALAR-CITA", acao="escalar", protocolo="PAG-2026-000004",
+               resposta="Olá! O PAG-2026-000004 é de outra área."),
+        "não-envio cita protocolo",
+    ),
 }
 
 
