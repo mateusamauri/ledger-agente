@@ -9,8 +9,8 @@ Rodar só os rápidos: pytest -m "not integracao"
 
 import pytest
 
-from agente_comprovantes.base import construir_base
-from agente_comprovantes.relatorio import apurar
+from agente_comprovantes.tratamento.base import construir_base
+from agente_comprovantes.tratamento.relatorio import apurar
 
 from .conftest import PASTA_BASE
 
@@ -86,7 +86,7 @@ def test_147206_protocolos_unicos(numeros):
 
 
 def test_nenhum_registro_nao_confiavel_tem_marca_impeditiva_escondida(resultado):
-    from agente_comprovantes.base import MARCAS_IMPEDITIVAS
+    from agente_comprovantes.tratamento.base import MARCAS_IMPEDITIVAS
 
     for p in resultado.pagamentos:
         assert p["confiavel"] == (not set(p["marcas"]) & MARCAS_IMPEDITIVAS)

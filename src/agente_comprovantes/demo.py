@@ -13,7 +13,7 @@ from pathlib import Path
 
 import openpyxl
 
-from .atualizacao import atualizar
+from .tratamento.atualizacao import atualizar
 
 CENTROS_DE_CUSTO = {
     "CC-MKT-01": "Marketing",

@@ -18,8 +18,8 @@ Por isso:
 
 import re
 
-from .base import CC_FOLHA, CNPJ_FOLHA
-from .normalizacao import ultimos_digitos_conta
+from ..tratamento.base import CC_FOLHA, CNPJ_FOLHA
+from ..tratamento.normalizacao import ultimos_digitos_conta
 
 MAX_LINHAS = 5
 NOMES_DOS_MESES = (

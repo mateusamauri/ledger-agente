@@ -4,8 +4,8 @@ import sys
 
 import pytest
 
-from agente_comprovantes.cadastro import carregar_cadastro
-from agente_comprovantes.pedidos import ler_e_extrair
+from agente_comprovantes.agente.pedidos import ler_e_extrair
+from agente_comprovantes.tratamento.cadastro import carregar_cadastro
 
 from .conftest import PASTA_BASE, RAIZ
 

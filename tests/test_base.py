@@ -2,8 +2,8 @@
 
 from collections import Counter
 
-from agente_comprovantes.base import conferir_rodapes, deduplicar, padronizar
-from agente_comprovantes.ingestao.comum import novo_registro, novo_rodape
+from agente_comprovantes.tratamento.base import conferir_rodapes, deduplicar, padronizar
+from agente_comprovantes.tratamento.ingestao.comum import novo_registro, novo_rodape
 
 
 def bruto(arquivo="a.txt", linha=1, formato="txt_pv", **campos):

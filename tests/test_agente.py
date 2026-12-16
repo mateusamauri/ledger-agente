@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agente_comprovantes.agente import FERRAMENTAS, SISTEMA, decidir_com_agente
-from agente_comprovantes.llm import Chamada, FalhaDoModelo, Turno, Uso
-from agente_comprovantes.llm.anthropic import ClienteAnthropic, custo
-from agente_comprovantes.resposta import rascunho_enviar, rascunho_pedir_informacao
+from agente_comprovantes.agente.agente import FERRAMENTAS, SISTEMA, decidir_com_agente
+from agente_comprovantes.agente.llm import Chamada, FalhaDoModelo, Turno, Uso
+from agente_comprovantes.agente.llm.anthropic import ClienteAnthropic, custo
+from agente_comprovantes.agente.resposta import rascunho_enviar, rascunho_pedir_informacao
 
 from .test_ferramentas_politica import LITORAL, PAMPA, ferr  # noqa: F401  (fixture)
 
@@ -318,7 +318,7 @@ def test_recusa_do_modelo_vira_falha(monkeypatch):
 
 
 def test_sem_credencial_interrompe_em_vez_de_escalar(monkeypatch):
-    from agente_comprovantes.llm.anthropic import SemCredencial
+    from agente_comprovantes.agente.llm.anthropic import SemCredencial
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)

@@ -13,14 +13,14 @@ import openpyxl
 import pyarrow.parquet as pq
 import pytest
 
-from agente_comprovantes import atualizacao
-from agente_comprovantes.atualizacao import atualizar, verificar_invariantes
-from agente_comprovantes.base import montar_base
-from agente_comprovantes.cadastro import carregar_cadastro
-from agente_comprovantes.ferramentas import Ferramentas
-from agente_comprovantes.ingestao import LEITORES
-from agente_comprovantes.pedidos import extrair
-from agente_comprovantes.politica import decidir_por_regras
+from agente_comprovantes.agente.ferramentas import Ferramentas
+from agente_comprovantes.agente.pedidos import extrair
+from agente_comprovantes.agente.politica import decidir_por_regras
+from agente_comprovantes.tratamento import atualizacao
+from agente_comprovantes.tratamento.atualizacao import atualizar, verificar_invariantes
+from agente_comprovantes.tratamento.base import montar_base
+from agente_comprovantes.tratamento.cadastro import carregar_cadastro
+from agente_comprovantes.tratamento.ingestao import LEITORES
 
 from .conftest import RAIZ
 

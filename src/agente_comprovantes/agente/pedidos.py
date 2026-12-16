@@ -23,8 +23,8 @@ from email import policy
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from .cadastro import Cadastro
-from .normalizacao import MESES, chave_nome
+from ..tratamento.cadastro import Cadastro
+from ..tratamento.normalizacao import MESES, chave_nome
 
 ANO = 2026
 FUSO_BRASILIA = timezone(timedelta(hours=-3))  # sem horário de verão desde 2019

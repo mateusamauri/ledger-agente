@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 import pytest
 
-from agente_comprovantes.normalizacao import (
+from agente_comprovantes.tratamento.normalizacao import (
     chave_nome,
     cnpj_trocando_letra_o,
     corrigir_mojibake,

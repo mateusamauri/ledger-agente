@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 import pytest
 
-from agente_comprovantes.pedidos import extrair, ler_pedidos
+from agente_comprovantes.agente.pedidos import extrair, ler_pedidos
 
 # ---------------------------------------------------------------- extração
 
@@ -133,7 +133,7 @@ HENRIQUE = "olá, preciso de um comprovante, de um pagamento via ted para Praça
 def test_resposta_da_pessoa_nao_vaza_para_o_fornecedor(resposta, campo, valor):
     """Achado no teste manual: com o texto juntado ("...ME\nComplemento: o mais recente"), o
     extrator lia o fornecedor como "Praça Logística ME Complemento"."""
-    from agente_comprovantes.pedidos import extrair_conversa
+    from agente_comprovantes.agente.pedidos import extrair_conversa
 
     c = extrair_conversa([HENRIQUE, resposta])
     assert c["fornecedor_citado"] == "Praça Logística ME" and c["forma"] == "TED"
@@ -151,7 +151,7 @@ def test_resposta_da_pessoa_nao_vaza_para_o_fornecedor(resposta, campo, valor):
     ],
 )
 def test_resposta_mais_nova_substitui_o_campo(respostas, esperado):
-    from agente_comprovantes.pedidos import extrair_conversa
+    from agente_comprovantes.agente.pedidos import extrair_conversa
 
     c = extrair_conversa([HENRIQUE, *respostas])
     assert c["fornecedor_citado"] == "Praça Logística ME"

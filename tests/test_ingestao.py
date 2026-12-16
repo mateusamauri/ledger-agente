@@ -2,9 +2,9 @@
 
 import openpyxl
 
-from agente_comprovantes.ingestao.excel import ler_excel
-from agente_comprovantes.ingestao.txt import ler_txt
-from agente_comprovantes.ingestao.xml import ler_xml
+from agente_comprovantes.tratamento.ingestao.excel import ler_excel
+from agente_comprovantes.tratamento.ingestao.txt import ler_txt
+from agente_comprovantes.tratamento.ingestao.xml import ler_xml
 
 # ---------------------------------------------------------------- XML
 

@@ -27,7 +27,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
-from agente_comprovantes.atualizacao import atualizar  # noqa: E402
+from agente_comprovantes.tratamento.atualizacao import atualizar  # noqa: E402
 
 PASTA_BASE = RAIZ / "data" / "base_candidato"
 TRAVA_VENCIDA_S = 2 * 3600  # trava mais velha que isso é de uma execução que morreu

@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from agente_comprovantes.cadastro import Cadastro
-from agente_comprovantes.normalizacao import chave_nome
+from agente_comprovantes.tratamento.cadastro import Cadastro
+from agente_comprovantes.tratamento.normalizacao import chave_nome
 
 RAIZ = Path(__file__).resolve().parents[1]
 PASTA_BASE = RAIZ / "data" / "base_candidato"

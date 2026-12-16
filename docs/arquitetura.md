@@ -10,13 +10,13 @@ flowchart LR
         P[Pedidos<br/>CSV · Slack · e-mail]
     end
     subgraph Dados
-        C[ingestao/ + atualizacao.py<br/>leitura tolerante, cache por hash]
-        D[base.py<br/>padroniza, deduplica, marca qualidade]
+        C[tratamento/ingestao/ + atualizacao.py<br/>leitura tolerante, cache por hash]
+        D[tratamento/base.py<br/>padroniza, deduplica, marca qualidade]
         E[(pagamentos.parquet<br/>+ versao.json)]
     end
     subgraph Decisão
-        F[ferramentas.py<br/>busca, permissão, CC<br/>código determinístico]
-        G[agente.py<br/>Claude Haiku com tool use]
+        F[agente/ferramentas.py<br/>busca, permissão, CC<br/>código determinístico]
+        G[agente/agente.py<br/>Claude Haiku com tool use]
         R[politica.decidir_por_regras<br/>mesmo núcleo, sem IA]
         T{politica.trava_final}
     end
@@ -46,13 +46,13 @@ flowchart LR
 
 | Componente | Por que existe |
 |---|---|
-| `ingestao/` (leitores XML, TXT, Excel) | Os arquivos são sujos demais para leitores prontos: encoding errado, `&` sem escape, separador faltando, cabeçalho em linha variável. Cada problema vira contagem, nunca exceção. |
-| `atualizacao.py` + `base.py` | Base canônica única (149.997 registros): padroniza, deduplica (a 2ª via prevalece), marca o que não é confiável e só publica se os invariantes passarem. Lê só arquivos novos (cache por hash). |
-| `ferramentas.py` | Fatos que o modelo não pode inventar: quem é o solicitante (cadastro), qual fornecedor, quais pagamentos, quem pode receber. Código determinístico. |
-| `agente.py` + `llm/` | O modelo (Claude Haiku) lê o pedido em linguagem livre, chama as ferramentas, interpreta critérios ("o mais antigo") e decide. Laço de tool use curto, sem framework. |
-| `politica.py` (regras + `trava_final`) | Decisor sem IA, de referência, e a trava que revê todo `enviar`: permissão relida do cadastro, registro confiável, escolha verificável. Vale para regras e agente. |
-| `resposta.py` | Os textos ao solicitante são do código: até 5 linhas, conta só com 4 dígitos, nunca código de barras, e nada que revele o que a busca achou. |
-| `api.py` + `static/` (chat) | A porta de entrada para pedir na hora, com identidade de login e a mesma decisão do lote. A visão interna ("Como decidi") só para Finanças. |
+| `tratamento/ingestao/` (leitores XML, TXT, Excel) | Os arquivos são sujos demais para leitores prontos: encoding errado, `&` sem escape, separador faltando, cabeçalho em linha variável. Cada problema vira contagem, nunca exceção. |
+| `tratamento/atualizacao.py` + `base.py` | Base canônica única (149.997 registros): padroniza, deduplica (a 2ª via prevalece), marca o que não é confiável e só publica se os invariantes passarem. Lê só arquivos novos (cache por hash). |
+| `agente/ferramentas.py` | Fatos que o modelo não pode inventar: quem é o solicitante (cadastro), qual fornecedor, quais pagamentos, quem pode receber. Código determinístico. |
+| `agente/agente.py` + `llm/` | O modelo (Claude Haiku) lê o pedido em linguagem livre, chama as ferramentas, interpreta critérios ("o mais antigo") e decide. Laço de tool use curto, sem framework. |
+| `agente/politica.py` (regras + `trava_final`) | Decisor sem IA, de referência, e a trava que revê todo `enviar`: permissão relida do cadastro, registro confiável, escolha verificável. Vale para regras e agente. |
+| `agente/resposta.py` | Os textos ao solicitante são do código: até 5 linhas, conta só com 4 dígitos, nunca código de barras, e nada que revele o que a busca achou. |
+| `api.py` + `chat.py` + `static/` (chat) | A porta de entrada para pedir na hora, com identidade de login e a mesma decisão do lote. A visão interna ("Como decidi") só para Finanças. |
 | `scripts/` (lote, avaliação, auditoria) | `rodar_agente.py` gera o `predicoes.csv` (retomável); `avaliar.py` mede no simulado; `auditar_predicoes.py` reconfere 100% dos envios sem usar o código do agente. |
 
 ## Alternativas descartadas

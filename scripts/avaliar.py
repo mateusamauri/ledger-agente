@@ -26,10 +26,10 @@ from dotenv import load_dotenv
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
-from agente_comprovantes.cadastro import carregar_cadastro  # noqa: E402
-from agente_comprovantes.ferramentas import Ferramentas  # noqa: E402
-from agente_comprovantes.pedidos import extrair, ler_pedidos  # noqa: E402
-from agente_comprovantes.politica import decidir_por_regras  # noqa: E402
+from agente_comprovantes.agente.ferramentas import Ferramentas  # noqa: E402
+from agente_comprovantes.agente.pedidos import extrair, ler_pedidos  # noqa: E402
+from agente_comprovantes.agente.politica import decidir_por_regras  # noqa: E402
+from agente_comprovantes.tratamento.cadastro import carregar_cadastro  # noqa: E402
 
 PASTA_BASE = RAIZ / "data" / "base_candidato"
 PAGAMENTOS = RAIZ / "data" / "processado" / "pagamentos.parquet"
@@ -195,8 +195,8 @@ def main() -> None:
         imprimir(avaliar(ferr, casos), "pedidos reescritos (60)" if a.reescritos else "treino original (200)")
         return
 
-    from agente_comprovantes.agente import decidir_com_agente
-    from agente_comprovantes.llm import criar_cliente
+    from agente_comprovantes.agente.agente import decidir_com_agente
+    from agente_comprovantes.agente.llm import criar_cliente
 
     load_dotenv(RAIZ / ".env")
     cliente = criar_cliente(a.agente, esforco=a.esforco)

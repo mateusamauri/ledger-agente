@@ -16,13 +16,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from agente_comprovantes.agente import CHAMADA_REPETIDA, decidir_com_agente
-from agente_comprovantes.cadastro import Cadastro
-from agente_comprovantes.ferramentas import Ferramentas
-from agente_comprovantes.normalizacao import chave_nome
-from agente_comprovantes.pedidos import extrair_conversa
-from agente_comprovantes.politica import decidir_por_regras, o_que_falta, texto_de_pedir
-from agente_comprovantes.resposta import CONFERENCIA, rascunho_enviar, rascunho_escalar
+from agente_comprovantes.agente.agente import CHAMADA_REPETIDA, decidir_com_agente
+from agente_comprovantes.agente.ferramentas import Ferramentas
+from agente_comprovantes.agente.pedidos import extrair_conversa
+from agente_comprovantes.agente.politica import decidir_por_regras, o_que_falta, texto_de_pedir
+from agente_comprovantes.agente.resposta import CONFERENCIA, rascunho_enviar, rascunho_escalar
+from agente_comprovantes.tratamento.cadastro import Cadastro
+from agente_comprovantes.tratamento.normalizacao import chave_nome
 
 from .test_agente import ModeloFalso, pedido, registrar
 from .test_ferramentas_politica import pagamento
@@ -261,7 +261,7 @@ def test_envio_da_folha_cita_o_mes(praca):
     ],
 )
 def test_valor_aproximado_por_extenso_e_e_pouco(texto, centro, tolerancia):
-    from agente_comprovantes.pedidos import extrair
+    from agente_comprovantes.agente.pedidos import extrair
 
     e = extrair(texto)
     assert (e["valor_aproximado"], e["valor_aproximado_tolerancia"]) == (centro, tolerancia)

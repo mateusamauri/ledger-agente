@@ -22,9 +22,9 @@ from pathlib import Path
 import duckdb
 from rapidfuzz import fuzz
 
-from .base import CC_FOLHA, CNPJ_FOLHA
-from .cadastro import Cadastro, carregar_cadastro
-from .normalizacao import chave_nome
+from ..tratamento.base import CC_FOLHA, CNPJ_FOLHA
+from ..tratamento.cadastro import Cadastro, carregar_cadastro
+from ..tratamento.normalizacao import chave_nome
 
 AREAS_FOLHA = {"RH", "Finanças"}
 

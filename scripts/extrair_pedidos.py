@@ -20,8 +20,8 @@ import pyarrow.parquet as pq
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
-from agente_comprovantes.cadastro import carregar_cadastro  # noqa: E402
-from agente_comprovantes.pedidos import ler_e_extrair  # noqa: E402
+from agente_comprovantes.agente.pedidos import ler_e_extrair  # noqa: E402
+from agente_comprovantes.tratamento.cadastro import carregar_cadastro  # noqa: E402
 
 PASTA_BASE = RAIZ / "data" / "base_candidato"
 SAIDA = RAIZ / "data" / "processado" / "pedidos.parquet"

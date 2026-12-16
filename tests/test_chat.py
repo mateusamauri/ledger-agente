@@ -11,10 +11,10 @@ from datetime import date, datetime
 import pytest
 
 from agente_comprovantes import chat, demo
-from agente_comprovantes.atualizacao import atualizar
-from agente_comprovantes.llm import Chamada, Turno, Uso
-from agente_comprovantes.llm.anthropic import custo
-from agente_comprovantes.resposta import CONFERENCIA, rascunho_enviar
+from agente_comprovantes.agente.llm import Chamada, Turno, Uso
+from agente_comprovantes.agente.llm.anthropic import custo
+from agente_comprovantes.agente.resposta import CONFERENCIA, rascunho_enviar
+from agente_comprovantes.tratamento.atualizacao import atualizar
 
 BIA = "bia.teixeira@demo.example"  # Marketing
 BRISA, CUME = "99.901.001/0001-00", "99.901.002/0001-00"

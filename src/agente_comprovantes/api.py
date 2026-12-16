@@ -45,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import chat
-from .politica import ENVIAR, ESCALAR, PEDIR
+from .agente.politica import ENVIAR, ESCALAR, PEDIR
 
 PASTA_STATIC = Path(__file__).parent / "static"
 log = logging.getLogger("ledger.api")
@@ -149,7 +149,7 @@ def criar_app(
     log.info("motor do chat: %s", motor_servidor.rotulo)
 
     if fabrica_cliente is None:
-        from .llm import criar_cliente as fabrica_cliente
+        from .agente.llm import criar_cliente as fabrica_cliente
 
     def base_em_dia() -> None:
         """Base nova publicada com o servidor no ar? Passa a valer na próxima requisição."""

@@ -41,20 +41,20 @@ from dotenv import load_dotenv
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
 
-from agente_comprovantes.agente import RESTO_DE_MARCACAO, decidir_com_agente, limpar_marcacao  # noqa: E402
-from agente_comprovantes.cadastro import carregar_cadastro  # noqa: E402
-from agente_comprovantes.chat import resumir  # noqa: E402
-from agente_comprovantes.ferramentas import Ferramentas  # noqa: E402
-from agente_comprovantes.llm import criar_cliente  # noqa: E402
-from agente_comprovantes.pedidos import extrair, ler_pedidos  # noqa: E402
-from agente_comprovantes.politica import (  # noqa: E402
+from agente_comprovantes.agente.agente import RESTO_DE_MARCACAO, decidir_com_agente, limpar_marcacao  # noqa: E402
+from agente_comprovantes.agente.ferramentas import Ferramentas  # noqa: E402
+from agente_comprovantes.agente.llm import criar_cliente  # noqa: E402
+from agente_comprovantes.agente.pedidos import extrair, ler_pedidos  # noqa: E402
+from agente_comprovantes.agente.politica import (  # noqa: E402
     ENVIAR,
     PEDIR,
     decidir_por_regras,
     resposta_de_escalar,
     texto_de_pedir,
 )
-from agente_comprovantes.resposta import rascunho_enviar  # noqa: E402
+from agente_comprovantes.agente.resposta import rascunho_enviar  # noqa: E402
+from agente_comprovantes.chat import resumir  # noqa: E402
+from agente_comprovantes.tratamento.cadastro import carregar_cadastro  # noqa: E402
 
 PASTA_BASE = RAIZ / "data" / "base_candidato"
 PAGAMENTOS = RAIZ / "data" / "processado" / "pagamentos.parquet"

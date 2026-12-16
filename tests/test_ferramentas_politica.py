@@ -7,12 +7,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from agente_comprovantes.cadastro import Cadastro
-from agente_comprovantes.ferramentas import Ferramentas, checar_permissao
-from agente_comprovantes.normalizacao import chave_nome
-from agente_comprovantes.pedidos import extrair
-from agente_comprovantes.politica import aviso_de_atraso, decidir_por_regras, trava_final
-from agente_comprovantes.resposta import rascunho_enviar, validar_resposta, validar_sem_detalhes
+from agente_comprovantes.agente.ferramentas import Ferramentas, checar_permissao
+from agente_comprovantes.agente.pedidos import extrair
+from agente_comprovantes.agente.politica import aviso_de_atraso, decidir_por_regras, trava_final
+from agente_comprovantes.agente.resposta import rascunho_enviar, validar_resposta, validar_sem_detalhes
+from agente_comprovantes.tratamento.cadastro import Cadastro
+from agente_comprovantes.tratamento.normalizacao import chave_nome
 
 LITORAL = "99.301.506/0001-00"
 PAMPA = "99.300.700/0001-00"
@@ -389,7 +389,7 @@ def _pag(prot, dia, valor=1000.0, confiavel=True):
 
 
 def test_ordenar_por_data_e_valor_com_vazios_no_fim():
-    from agente_comprovantes.ferramentas import ordenar
+    from agente_comprovantes.agente.ferramentas import ordenar
 
     a, b, c = _pag("A", 10, 50.0), _pag("B", 25, None), _pag("C", None, 10.0)
     d = _pag("D", 25, 70.0)
@@ -437,7 +437,7 @@ def _escolha(achados, ordenar_por="data", sentido="decrescente", criterio="o mai
     ],
 )
 def test_problemas_da_escolha(escolha, escolhido, problema):
-    from agente_comprovantes.politica import problemas_da_escolha
+    from agente_comprovantes.agente.politica import problemas_da_escolha
 
     problemas = problemas_da_escolha(escolha, escolhido)
     if problema is None:

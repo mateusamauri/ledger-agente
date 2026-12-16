@@ -1,6 +1,6 @@
 # Qualidade dos dados — comprovantes
 
-> Gerado por `scripts/atualizar_base.py` em 2026-12-15 20:18:52 (48s). Versão da base **da84db09bb1fad83**; pagamentos até 2026-10-31. Não editar à mão: rode o script de novo.
+> Gerado por `scripts/atualizar_base.py` em 2026-12-16 11:13:38 (57s). Versão da base **da84db09bb1fad83**; pagamentos até 2026-10-31. Não editar à mão: rode o script de novo.
 
 **Resumo:**
 - 175 arquivos lidos (172 inteiros, 3 parciais) dão 149.997 registros; os 48 rodapés batem em contagem e soma, e os 4 invariantes passam.
@@ -172,9 +172,9 @@ Um registro pode ter várias marcas. As marcas em **negrito** tornam o pagamento
 | **valor_zero** | 323 | 321 | valor igual a zero |
 | linha_reparada | 161 | 159 | linha TXT com separador faltando ou duplicado, reparada |
 | **valor_suspeito_x100** | 102 | 102 | acima de R$ 1 milhão fora a folha (vírgula decimal perdida?) |
-| **linha_truncada** | 64 | 64 | linha de largura fixa cortada antes dos 103 caracteres |
 | forma_ausente | 64 | 64 | forma de pagamento vazia |
 | via_ausente | 64 | 64 | via não informada (assumida 1ª via) |
+| **linha_truncada** | 64 | 64 | linha de largura fixa cortada antes dos 103 caracteres |
 | **cnpj_invalido** | 36 | 35 | CNPJ malformado e sem como corrigir com evidência |
 | **cnpj_ausente** | 28 | 28 | CNPJ vazio e sem como recuperar pelo nome |
 

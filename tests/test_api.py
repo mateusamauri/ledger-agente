@@ -15,7 +15,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from agente_comprovantes import api, chat, demo  # noqa: E402
-from agente_comprovantes.atualizacao import atualizar  # noqa: E402
+from agente_comprovantes.tratamento.atualizacao import atualizar  # noqa: E402
 
 from .test_chat import ModeloFalso, _roteiro_ambiguo  # noqa: E402
 

@@ -55,8 +55,9 @@ As capturas usam a base sintética de teste (pessoas, fornecedores e pagamentos 
 | O enunciado pede | Onde está |
 |---|---|
 | Dados de entrada | `data/base_candidato/` (fora do git) |
-| Tratamento | `src/agente_comprovantes/ingestao/`, `normalizacao.py`, `base.py`, `atualizacao.py`; relatório em [docs/qualidade_dados.md](docs/qualidade_dados.md) |
-| Agente | `pedidos.py`, `ferramentas.py`, `politica.py`, `resposta.py`, `agente.py`, `llm/`; chat em `api.py`, `chat.py`, `static/` |
+| Tratamento | `src/agente_comprovantes/tratamento/`: `ingestao/`, `normalizacao.py`, `base.py`, `atualizacao.py`, `cadastro.py`, `relatorio.py`; relatório em [docs/qualidade_dados.md](docs/qualidade_dados.md) |
+| Agente | `src/agente_comprovantes/agente/`: `pedidos.py`, `ferramentas.py`, `politica.py`, `resposta.py`, `agente.py`, `llm/` |
+| Chat (porta de entrada) | `src/agente_comprovantes/`: `api.py`, `chat.py`, `static/`; `demo.py` é a base sintética dos testes do chat |
 | Testes | `tests/` (pytest); `tests/dados/pedidos_reescritos.csv` são os 60 pedidos em linguagem livre |
 | Resultados | `saida/predicoes.csv` e `saida/execucoes.jsonl` (só números agregados) |
 

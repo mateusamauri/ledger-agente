@@ -35,8 +35,8 @@ depende só da data pedida: aparece achando ou não o pagamento.
 import re
 from datetime import date, timedelta
 
+from ..tratamento.normalizacao import chave_nome
 from .ferramentas import AREAS_FOLHA, Ferramentas, checar_permissao
-from .normalizacao import chave_nome
 from .pedidos import campos_de
 from .resposta import (
     rascunho_enviar,

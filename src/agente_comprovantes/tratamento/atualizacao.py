@@ -43,7 +43,7 @@ from .ingestao import LEITORES
 from .ingestao.comum import Leitura
 from .normalizacao import normalizar_protocolo
 
-log = logging.getLogger("agente_comprovantes.atualizacao")
+log = logging.getLogger("agente_comprovantes.tratamento.atualizacao")
 
 PACOTE = Path(__file__).parent
 # Arquivos de sistema que aparecem em pastas compartilhadas: nem lidos, nem quarentena.

@@ -24,13 +24,13 @@ from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .agente import MAX_PAGAMENTOS_NA_RESPOSTA, _ref, _resumo, decidir_com_agente
-from .cadastro import carregar_cadastro
-from .ferramentas import Ferramentas
-from .normalizacao import ultimos_digitos_conta
-from .pedidos import campos_de, extrair_conversa
-from .politica import ENVIAR, ESCALAR, PEDIR, decidir_por_regras, resposta_de_escalar
-from .resposta import formatar_valor
+from .agente.agente import MAX_PAGAMENTOS_NA_RESPOSTA, _ref, _resumo, decidir_com_agente
+from .agente.ferramentas import Ferramentas
+from .agente.pedidos import campos_de, extrair_conversa
+from .agente.politica import ENVIAR, ESCALAR, PEDIR, decidir_por_regras, resposta_de_escalar
+from .agente.resposta import formatar_valor
+from .tratamento.cadastro import carregar_cadastro
+from .tratamento.normalizacao import ultimos_digitos_conta
 
 MAX_CARACTERES = 1000  # tamanho máximo de uma mensagem
 MAX_VOLTAS = 3  # decisões por pedido; se a 3ª ainda for pedir_informacao, escala
